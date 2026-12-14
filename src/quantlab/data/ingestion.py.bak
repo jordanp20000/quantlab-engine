@@ -1,0 +1,310 @@
+Created At: 2026-11-24T23:59:49-08:00
+Completed At: 2026-11-24T23:59:49-08:00
+Showing lines 1-308 of 308
+1: """Data ingestion and normalization for the QuantLab SDK.
+2: 
+3: Provides reusable functions for loading and normalizing various
+4: financial data formats into the SDK's data contracts.
+5: 
+6: Supports: CSV, DataFrame inputs.
+7: Normalizes supported inputs into the appropriate contracts
+8: without silently changing financial meaning.
+9: 
+10: Reuses existing working implementations wherever possible.
+11: """
+12: 
+13: from __future__ import annotations
+14: 
+15: from dataclasses import dataclass, field
+16: from typing import Optional, Literal, Any, Dict, List
+17: 
+18: import pandas as pd
+19: from pathlib import Path
+20: 
+21: from .models import PortfolioData
+22: from .loader import load_csv, load_portfolio
+23: from .contracts import MarketPrices, PortfolioHoldings, ReturnsSeries
+24: from .validation import validate
+25: from ..exceptions import QuantLabDataError
+26: def _detect_datetime_column(df: pd.DataFrame) -> Optional[str]:
+27:     """Detect the primary datetime column in a DataFrame."""
+28:     datetime_names = frozenset({
+29:         "system_time", "timestamp", "datetime", "date", "time",
+30:         "date_time", "period", "dt", "trade_date", "trade_time",
+31:         "observation_date", "calendar_date",
+32:     })
+33:     columns_lower = {str(c).lower(): str(c) for c in df.columns}
+34:     for name in datetime_names:
+35:         if name in columns_lower:
+36:             return columns_lower[name]
+37:     # Fallback: try any column that pandas can parse as datetime
+38:     for col in df.columns:
+39:         try:
+40:             pd.to_datetime(df[col], errors="coerce")
+41:             if df[col].notna().sum() > len(df) * 0.5:
+42:                 return col
+43:         except Exception:
+44:             continue
+45:     return None
+46: 
+47: 
+48: def _detect_price_column(df: pd.DataFrame) -> Optional[str]:
+49:     """Detect the price column in a DataFrame."""
+50:     price_candidates = ("close", "midpoint", "price", "adj_close",
+51:                         "closing_price", "settle", "settlement")
+52:     columns_lower = {str(c).lower(): str(c) for c in df.columns}
+53:     for name in price_candidates:
+54:         if name in columns_lower:
+55:             return columns_lower[name]
+56:     return None
+57: 
+58: 
+59: def normalize_to_market_prices(
+60:     df: pd.DataFrame,
+61:     datetime_column: Optional[str] = None,
+62:     price_column: Optional[str] = None,
+63:     volume_column: Optional[str] = None,
+64: ) -> MarketPrices:
+65:     """Normalize a DataFrame into a MarketPrices contract.
+66: 
+67:     Detects datetime and price columns automatically when not provided.
+68:     The original DataFrame is not modified.
+69: 
+70:     Parameters
+71:     ----------
+72:     df : pandas.DataFrame
+73:         Raw data DataFrame with market price data.
+74:     datetime_column : str, optional
+75:         Name of the column containing timestamps.  Auto-detected if ``None``.
+76:     price_column : str, optional
+77:         Name of the column used for price-dependent calculations (typically
+78:         "close").  Auto-detected if ``None``.
+79:     volume_column : str, optional
+80:         Name of the column containing trading volume.
+81: 
+82:     Returns
+83:     -------
+84:     MarketPrices
+85:         A normalized market prices contract wrapping the DataFrame.
+86: 
+87:     Raises
+88:     ------
+89:     QuantLabDataError
+90:         If required columns cannot be detected.
+91: """
+92:     df = df.copy()
+93: 
+94:     # Auto-detect datetime column
+95:     if datetime_column is None:
+96:         detected = _detect_datetime_column(df)
+97:         if detected is None:
+98:             raise QuantLabDataError(
+99:                 "Could not detect a datetime column. "
+100:                 f"Available columns: {list(df.columns)[:10]}..."
+101:             )
+102:         datetime_column = detected
+103: 
+104:     # Auto-detect price column
+105:     if price_column is None:
+106:         detected = _detect_price_column(df)
+107:         if detected is None:
+108:             raise QuantLabDataError(
+109:                 "Could not detect a price column. "
+110:                 f"Available columns: {list(df.columns)[:10]}..."
+111:             )
+112:         price_column = detected
+113: 
+114:     # Ensure datetime column is parsed
+115:     if datetime_column in df.columns:
+116:         try:
+117:             df[datetime_column] = pd.to_datetime(df[datetime_column])
+118:         except Exception:
+119:             pass
+120: 
+121:     # Ensure price column exists
+122:     if price_column not in df.columns:
+123:         raise QuantLabDataError(
+124:             f"Price column '{price_column}' not found in DataFrame. "
+125:             f"Available columns: {list(df.columns)[:10]}..."
+126:         )
+127: 
+128:     # Set volume column if specified but not yet set
+129:     if volume_column is None and "volume" in df.columns:
+130:         volume_column = "volume"
+131: 
+132:     return MarketPrices(
+133:         df=df,
+134:         datetime_column=datetime_column,
+135:         price_column=price_column,
+136:         volume_column=volume_column,
+137:     )
+138: def normalize_to_portfolio_holdings(
+139:     df: pd.DataFrame,
+140:     asset_column: Optional[str] = None,
+141:     weight_column: Optional[str] = None,
+142:     notional_column: Optional[str] = None,
+143: ) -> PortfolioHoldings:
+144:     """Normalize a DataFrame into a PortfolioHoldings contract.
+145: 
+146:     Detects asset, weight, and notional columns automatically when not provided.
+147: 
+148:     Parameters
+149:     ----------
+150:     df : pandas.DataFrame
+151:         Raw holdings data DataFrame.
+152:     asset_column : str, optional
+153:         Column containing asset identifiers (tickers, etc.).
+154:         Auto-detected if ``None``.
+155:     weight_column : str, optional
+156:         Column containing asset weights summing to 1.0. Auto-detected if ``None``.
+157:     notional_column : str, optional
+158:         Column containing per-asset notional values.
+159: 
+160:     Returns
+161:     -------
+162:     PortfolioHoldings
+163:         A normalized portfolio holdings contract.
+164: 
+165:     Raises
+166:     ------
+167:     QuantLabDataError
+168:         If required columns cannot be detected or weights don't sum properly.
+169:     """
+170:     df = df.copy()
+171: 
+172:     # Common asset column name patterns
+173:     asset_names = frozenset({
+174:         "asset", "ticker", "symbol", "instrument", "security",
+175:         "cusip", "isin", "figi", "asset_id", "security_id",
+176:     })
+177: 
+178:     # Common weight column name patterns
+179:     weight_names = frozenset({
+180:         "weight", "wgt", "allocation", "percent", "pct",
+181:         "size", "position_size",
+182:     })
+183: 
+184:     # Common notional column name patterns
+185:     notional_names = frozenset({
+186:         "notional", "market_value", "mv", "value",
+187:     })
+188: 
+189:     # Auto-detect asset column
+190:     if asset_column is None:
+191:         cols_lower = {str(c).lower(): c for c in df.columns}
+192:         detected = None
+193:         for name in asset_names:
+194:             if name in cols_lower:
+195:                 detected = cols_lower[name]
+196:                 break
+197:         if detected is None:
+198:             # Fallback: try any column with string dtype that looks like IDs
+199:             for c in df.columns:
+200:                 if df[c].dtype == object and df[c].notna().sum() > 0:
+201:                     detected = c
+202:                     break
+203:         asset_column = detected
+204: 
+205:     # Auto-detect weight column
+206:     if weight_column is None:
+207:         cols_lower = {str(c).lower(): c for c in df.columns}
+208:         detected = None
+209:         for name in weight_names:
+210:             if name in cols_lower:
+211:                 detected = cols_lower[name]
+212:                 break
+213:     weight_column = detected
+214: 
+215:     # Auto-detect notional column
+216:     if notional_column is None:
+217:         cols_lower = {str(c).lower(): c for c in df.columns}
+218:         detected = None
+219:         for name in notional_names:
+220:             if name in cols_lower:
+221:                 detected = cols_lower[name]
+222:                 break
+223:     notional_column = detected
+224: 
+225:     # Extract data
+226:     assets = None
+227:     weights = None
+228:     notional = None
+229: 
+230:     if asset_column is not None and asset_column in df.columns:
+231:         assets = df[asset_column].astype(str).tolist()
+232:     if weight_column is not None and weight_column in df.columns:
+233:         weights = pd.to_numeric(df[weight_column], errors="coerce")
+234:     if notional_column is not None and notional_column in df.columns:
+235:         notional = pd.to_numeric(df[notional_column], errors="coerce")
+236: 
+237:     # Normalize weights if we have them and they don't sum to 1
+238:     if weights is not None and not weights.empty:
+239:         if abs(weights.sum() - 1.0) > 0.001:
+240:             # Normalize to sum to 1
+241:             weights = weights / weights.sum()
+242: 
+243:     # If we have notional but no weights, compute weights from notional
+244:     if notional is not None and not notional.empty and weights is None:
+245:         total_notional = notional.sum()
+246:         if total_notional != 0:
+247:             weights = notional / total_notional
+248: 
+249:     # Build assets list if not provided
+250:     if assets is None:
+251:         assets = [f"asset_{i}" for i in range(len(df))]
+252:     if len(assets) < 1:
+253:         assets = [f"asset_{i}" for i in range(len(df))]
+254:     # Trim or pad weights to match assets
+255:     if weights is not None:
+256:         # Align weights to assets index
+257:         weight_series = pd.Series(weights, index=df.index if weights.index is None else weights.index)
+258:         # Reindex to assets (using position-based alignment)
+259:         aligned_weights = weight_series.reindex(assets[:len(weights) if weights else []]).fillna(0.0)
+260:         # Re-normalize if we trimmed/padded
+261:         if len(aligned_weights) > 0 and abs(aligned_weights.sum() - 1.0) > 0.001:
+262:             aligned_weights = aligned_weights / aligned_weights.sum()
+263:         weights = aligned_weights.tolist()
+264:     elif len(assets) > 0:
+265:         weights = [1.0 / len(assets)] * len(assets)
+266: 
+267:     # Trim assets and weights to same length
+268:     min_len = min(len(assets), len(weights) if weights else 0)
+269:     assets = assets[:min_len]
+270:     if weights is not None and len(weights) > min_len:
+271:         weights = weights[:min_len]
+272: 
+273:     # Ensure weights is a list of floats
+274:     if weights is not None:
+275:         weights = [float(w) for w in weights]
+276:     else:
+277:         weights = []
+278: 
+279:     return PortfolioHoldings(
+280:         assets=assets,
+281:         weights=weights,
+282:         notional=notional.tolist() if notional is not None else None,
+283:         metadata={
+284:             "source_columns": {
+285:                 "asset_column": asset_column,
+286:                 "weight_column": weight_column,
+287:                 "notional_column": notional_column,
+288:             }
+289:         },
+290: 
+291: def normalize_to_returns_series(returns, frequency="daily", annualized=False, benchmark=None):
+292:     """Normalize a returns series."""
+293:     if not isinstance(returns, pd.Series):
+294:         raise Exception("returns must be a pandas Series.")
+295:     if returns.empty:
+296:         raise Exception("returns series must not be empty.")
+297:     from .contracts import ReturnsSeries
+298:     return ReturnsSeries(
+299:         returns=returns,
+300:         frequency=frequency,
+301:         annualized=annualized,
+302:         benchmark=benchmark,
+303:     )
+304: 
+305: 
+306:     )
+307: 
