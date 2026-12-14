@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=65.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quantlab"
+version = "0.6.0"
+description = "QuantLab Memo — local IC/client decision packs with risk, audit trail, and paper-first validation"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Jordan Powell" }]
+keywords = ["quant", "portfolio", "risk", "family-office", "memo"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Financial and Insurance Industry",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Topic :: Office/Business :: Financial :: Investment",
+]
+dependencies = [
+  "pandas>=2.0",
+  "numpy>=1.24",
+  "matplotlib>=3.7",
+  "scipy>=1.10",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0", "ruff>=0.1"]
+data = ["yfinance>=0.2.40"]
+pdf = ["xhtml2pdf>=0.2.11"]
+brokers = ["ib_insync>=0.9.86"]
+all = ["yfinance>=0.2.40", "xhtml2pdf>=0.2.11", "ib_insync>=0.9.86"]
+
+[project.scripts]
+quantlab = "app:main"
+quantlab-app = "app:main"
+
+[project.urls]
+Homepage = "https://github.com/jordanp20000/quantlab-engine"
+Repository = "https://github.com/jordanp20000/quantlab-engine"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
