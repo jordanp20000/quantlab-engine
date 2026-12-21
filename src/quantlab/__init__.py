@@ -15,26 +15,41 @@ Key features:
 
 from __future__ import annotations
 
-from .config import SDKConfig, get_config
-from .exceptions import (
-    QuantLabError,
-    QuantLabDataError,
-    QuantLabValidationError,
-    QuantLabAnalysisError,
-    QuantLabLeakageError,
+from math_engine.overfitting import (
+    RealityCheckResult,
+    deflated_sharpe_ratio,
+    expected_maximum_sharpe,
+    hansen_spa_test,
+    probabilistic_sharpe_ratio,
+    probability_of_backtest_overfitting,
+    sharpe_ratio,
+    white_reality_check,
 )
-from .results.base import QuantLabResult
-
-# Core public API — re-export from internal modules
-from .data.loader import load_portfolio, load_dataframe
-from .data.validation import validate
-from .data.models import PortfolioData
-from .data.ingestion import load_and_normalize
 
 from .analytics.performance import performance
 from .analytics.risk import risk
 from .analytics.statistics import statistics
+from .config import SDKConfig, get_config
+from .data.ingestion import load_and_normalize
 
+# Core public API — re-export from internal modules
+from .data.loader import load_dataframe, load_portfolio
+from .data.models import PortfolioData
+from .data.validation import validate
+from .exceptions import (
+    QuantLabAnalysisError,
+    QuantLabDataError,
+    QuantLabError,
+    QuantLabLeakageError,
+    QuantLabValidationError,
+)
+from .reporting import (
+    AnalysisReport,
+    build_report,
+    repeatability_check,
+    summarize_dataframe,
+)
+from .results.base import QuantLabResult
 from .simulation import (
     MonteCarloResult,
     ScenarioResult,
@@ -45,12 +60,6 @@ from .simulation import (
     portfolio_stress_test,
     scenario_comparison,
     sensitivity_analysis,
-)
-from .reporting import (
-    AnalysisReport,
-    build_report,
-    repeatability_check,
-    summarize_dataframe,
 )
 
 __all__ = [
@@ -63,11 +72,15 @@ __all__ = [
     "QuantLabLeakageError",
     "QuantLabResult",
     "QuantLabValidationError",
+    "RealityCheckResult",
     "SDKConfig",
     "ScenarioResult",
     "bootstrap_portfolio",
     "build_report",
+    "deflated_sharpe_ratio",
+    "expected_maximum_sharpe",
     "get_config",
+    "hansen_spa_test",
     "historical_scenario",
     "hypothetical_scenario",
     "load_and_normalize",
@@ -76,11 +89,15 @@ __all__ = [
     "monte_carlo_portfolio",
     "performance",
     "portfolio_stress_test",
+    "probabilistic_sharpe_ratio",
+    "probability_of_backtest_overfitting",
     "repeatability_check",
     "risk",
     "scenario_comparison",
     "sensitivity_analysis",
+    "sharpe_ratio",
     "statistics",
     "summarize_dataframe",
     "validate",
+    "white_reality_check",
 ]

@@ -38,13 +38,14 @@ Typical usage::
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import logging
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
 
+from .statistical_evidence import Finding, build_evidence_findings
 from .statistics import (
     autocorrelation,
     entropy,
@@ -104,6 +105,7 @@ _ENGINE_ANALYSIS_MAP: dict[str, list[str]] = {
         "rolling_variance",
         "rolling_quantile",
         "ewma",
+        "evidence",
     ],
     "Risk": [
         "rolling_variance",
@@ -202,6 +204,12 @@ class StatisticalResult:
         by other modules).
     notes : list of str
         Human-readable notes about the analysis (e.g. skipped columns).
+    findings : list of Finding
+        Evidence findings with intervals, tests, and verdicts.  These are
+        deliberately not included in :meth:`to_dict` so the existing
+        serialization contract stays stable.  Use :meth:`findings_to_dict`.
+    analyses_run : list of str
+        Names of the statistical analyses that were actually computed.
     """
 
     summary: pd.DataFrame = field(default_factory=pd.DataFrame)
@@ -219,6 +227,12 @@ class StatisticalResult:
     executed_engines: list[str] = field(default_factory=list)
     skipped_engines: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
+    analyses_run: list[str] = field(default_factory=list)
+
+    def findings_to_dict(self) -> list[dict[str, Any]]:
+        """Return evidence findings as JSON-safe dictionaries."""
+        return [finding.to_dict() for finding in self.findings]
 
     def to_dict(self) -> dict[str, Any]:
         """Convert the result to a plain dictionary.
@@ -308,10 +322,18 @@ class StatisticalEngine:
         window: int = 20,
         min_periods: int | None = None,
         columns: list[str] | None = None,
+        n_bootstrap: int = 400,
+        alpha: float = 0.05,
+        seed: int = 42,
+        use_returns: bool = True,
     ) -> None:
         self.df: pd.DataFrame = df
         self.window: int = window
         self.min_periods: int | None = min_periods
+        self.n_bootstrap: int = n_bootstrap
+        self.alpha: float = alpha
+        self.seed: int = seed
+        self.use_returns: bool = use_returns
 
         if columns is not None:
             self.columns: list[str] = [c for c in columns if c in df.columns]
@@ -321,6 +343,131 @@ class StatisticalEngine:
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
+
+    def _execute(
+        self,
+        needed_analyses: set[str],
+        *,
+        executed_engines: list[str],
+        skipped_engines: list[str],
+    ) -> StatisticalResult:
+        """Compute the requested analyses into one result object."""
+        result = StatisticalResult(
+            executed_engines=executed_engines,
+            skipped_engines=skipped_engines,
+        )
+
+        if not self.columns:
+            result.notes = ["No numeric columns found for analysis."]
+            return result
+
+        numeric_df = _select_numeric(self.df, self.columns)
+        analyses_run: list[str] = []
+
+        if "summary" in needed_analyses:
+            result.summary = numeric_df.describe().T
+            analyses_run.append("summary")
+
+        if "rolling_zscore" in needed_analyses:
+            result.rolling_zscore = pd.DataFrame(
+                {
+                    col: rolling_zscore(
+                        _column(numeric_df, col),
+                        window=self.window,
+                        min_periods=self.min_periods,
+                    )
+                    for col in self.columns
+                }
+            )
+            analyses_run.append("rolling_zscore")
+
+        if "ewma" in needed_analyses:
+            result.ewma = pd.DataFrame(
+                {
+                    col: ewma(
+                        _column(numeric_df, col),
+                        span=self.window,
+                    )
+                    for col in self.columns
+                }
+            )
+            analyses_run.append("ewma")
+
+        if "rolling_variance" in needed_analyses:
+            result.rolling_variance = pd.DataFrame(
+                {
+                    col: rolling_variance(
+                        _column(numeric_df, col),
+                        window=self.window,
+                        min_periods=self.min_periods,
+                    )
+                    for col in self.columns
+                }
+            )
+            analyses_run.append("rolling_variance")
+
+        if "rolling_quantile" in needed_analyses:
+            result.rolling_quantile = pd.DataFrame(
+                {
+                    col: rolling_quantile(
+                        _column(numeric_df, col),
+                        quantile=0.5,
+                        window=self.window,
+                        min_periods=self.min_periods,
+                    )
+                    for col in self.columns
+                }
+            )
+            analyses_run.append("rolling_quantile")
+
+        for name, target in (
+            ("skewness", result.skewness),
+            ("kurtosis", result.kurtosis),
+            ("mad", result.mad),
+            ("entropy", result.entropy),
+            ("autocorrelation", result.autocorrelation),
+        ):
+            if name not in needed_analyses:
+                continue
+            for col in self.columns:
+                series = _column(numeric_df, col)
+                if name == "skewness":
+                    target[col] = float(skewness(series))
+                elif name == "kurtosis":
+                    target[col] = float(kurtosis(series))
+                elif name == "mad":
+                    target[col] = float(mean_absolute_deviation(series))
+                elif name == "entropy":
+                    target[col] = entropy(series)
+                else:
+                    target[col] = autocorrelation(series, lag=1)
+            analyses_run.append(name)
+
+        if "correlation_matrix" in needed_analyses:
+            # Constant columns make corrcoef divide by zero.  The NaN
+            # correlations are the correct outcome.
+            with np.errstate(invalid="ignore", divide="ignore"):
+                result.correlation_matrix = numeric_df.corr()
+            analyses_run.append("correlation_matrix")
+
+        if "covariance_matrix" in needed_analyses:
+            result.covariance_matrix = numeric_df.cov()
+            analyses_run.append("covariance_matrix")
+
+        if "evidence" in needed_analyses:
+            result.findings = build_evidence_findings(
+                self.df,
+                self.columns,
+                window=self.window,
+                n_bootstrap=self.n_bootstrap,
+                alpha=self.alpha,
+                seed=self.seed,
+                use_returns=self.use_returns,
+            )
+            analyses_run.append("evidence")
+
+        result.analyses_run = analyses_run
+        return result
 
     def run(self) -> StatisticalResult:
         """Execute the full statistical analysis pipeline.
@@ -339,100 +486,11 @@ class StatisticalEngine:
             len(self.columns),
             self.window,
         )
-
-        if not self.columns:
-            return StatisticalResult(
-                executed_engines=list(_ENGINE_ANALYSIS_MAP.keys()),
-                notes=["No numeric columns found for analysis."],
-            )
-
-        numeric_df = _select_numeric(self.df, self.columns)
-
-        # --- Descriptive statistics ---------------------------------------
-        summary = numeric_df.describe().T
-
-        # --- Rolling statistics -------------------------------------------
-        rolling_zscore_df = pd.DataFrame(
-            {
-                col: rolling_zscore(
-                    _column(numeric_df, col),
-                    window=self.window,
-                    min_periods=self.min_periods,
-                )
-                for col in self.columns
-            }
-        )
-
-        ewma_df = pd.DataFrame(
-            {
-                col: ewma(
-                    _column(numeric_df, col),
-                    span=self.window,
-                )
-                for col in self.columns
-            }
-        )
-
-        rolling_var_df = pd.DataFrame(
-            {
-                col: rolling_variance(
-                    _column(numeric_df, col),
-                    window=self.window,
-                    min_periods=self.min_periods,
-                )
-                for col in self.columns
-            }
-        )
-
-        rolling_q_df = pd.DataFrame(
-            {
-                col: rolling_quantile(
-                    _column(numeric_df, col),
-                    quantile=0.5,
-                    window=self.window,
-                    min_periods=self.min_periods,
-                )
-                for col in self.columns
-            }
-        )
-
-        # --- Distribution shape -------------------------------------------
-        skew_dict: dict[str, float] = {}
-        kurt_dict: dict[str, float] = {}
-        mad_dict: dict[str, float] = {}
-        entropy_dict: dict[str, float] = {}
-        autocorr_dict: dict[str, float] = {}
-
-        for col in self.columns:
-            s = _column(numeric_df, col)
-            skew_dict[col] = float(skewness(s))
-            kurt_dict[col] = float(kurtosis(s))
-            mad_dict[col] = float(mean_absolute_deviation(s))
-            entropy_dict[col] = entropy(s)
-            autocorr_dict[col] = autocorrelation(s, lag=1)
-
-        # --- Correlation and covariance matrices --------------------------
-        # A constant column has zero standard deviation, which makes numpy's
-        # corrcoef divide by zero.  Suppress that RuntimeWarning: the NaN
-        # correlations it produces are the correct outcome.
-        with np.errstate(invalid="ignore", divide="ignore"):
-            correlation_matrix = numeric_df.corr()
-        covariance_matrix = numeric_df.cov()
-
-        return StatisticalResult(
-            summary=summary,
-            rolling_zscore=rolling_zscore_df,
-            ewma=ewma_df,
-            rolling_variance=rolling_var_df,
-            rolling_quantile=rolling_q_df,
-            skewness=skew_dict,
-            kurtosis=kurt_dict,
-            mad=mad_dict,
-            entropy=entropy_dict,
-            autocorrelation=autocorr_dict,
-            correlation_matrix=correlation_matrix,
-            covariance_matrix=covariance_matrix,
+        all_analyses = set().union(*_ENGINE_ANALYSIS_MAP.values())
+        return self._execute(
+            all_analyses,
             executed_engines=list(_ENGINE_ANALYSIS_MAP.keys()),
+            skipped_engines=[],
         )
 
     def run_from_plan(self, plan: ExecutionPlan) -> StatisticalResult:
@@ -476,103 +534,11 @@ class StatisticalEngine:
             skipped_engines,
         )
 
-        # --- Initialise result --------------------------------------------
-        result = StatisticalResult(
+        return self._execute(
+            needed_analyses,
             executed_engines=executed_engines,
             skipped_engines=skipped_engines,
         )
-
-        if not self.columns:
-            result.notes = ["No numeric columns found for analysis."]
-            return result
-
-        numeric_df = _select_numeric(self.df, self.columns)
-
-        # --- Run only the needed analyses ---------------------------------
-        if "summary" in needed_analyses:
-            result.summary = numeric_df.describe().T
-
-        if "rolling_zscore" in needed_analyses:
-            result.rolling_zscore = pd.DataFrame(
-                {
-                    col: rolling_zscore(
-                        _column(numeric_df, col),
-                        window=self.window,
-                        min_periods=self.min_periods,
-                    )
-                    for col in self.columns
-                }
-            )
-
-        if "ewma" in needed_analyses:
-            result.ewma = pd.DataFrame(
-                {
-                    col: ewma(
-                        _column(numeric_df, col),
-                        span=self.window,
-                    )
-                    for col in self.columns
-                }
-            )
-
-        if "rolling_variance" in needed_analyses:
-            result.rolling_variance = pd.DataFrame(
-                {
-                    col: rolling_variance(
-                        _column(numeric_df, col),
-                        window=self.window,
-                        min_periods=self.min_periods,
-                    )
-                    for col in self.columns
-                }
-            )
-
-        if "rolling_quantile" in needed_analyses:
-            result.rolling_quantile = pd.DataFrame(
-                {
-                    col: rolling_quantile(
-                        _column(numeric_df, col),
-                        quantile=0.5,
-                        window=self.window,
-                        min_periods=self.min_periods,
-                    )
-                    for col in self.columns
-                }
-            )
-
-        if "skewness" in needed_analyses:
-            for col in self.columns:
-                result.skewness[col] = float(skewness(_column(numeric_df, col)))
-
-        if "kurtosis" in needed_analyses:
-            for col in self.columns:
-                result.kurtosis[col] = float(kurtosis(_column(numeric_df, col)))
-
-        if "mad" in needed_analyses:
-            for col in self.columns:
-                result.mad[col] = float(
-                    mean_absolute_deviation(_column(numeric_df, col))
-                )
-
-        if "entropy" in needed_analyses:
-            for col in self.columns:
-                result.entropy[col] = entropy(_column(numeric_df, col))
-
-        if "autocorrelation" in needed_analyses:
-            for col in self.columns:
-                result.autocorrelation[col] = autocorrelation(
-                    _column(numeric_df, col), lag=1
-                )
-
-        if "correlation_matrix" in needed_analyses:
-            # See run(): constant columns make corrcoef divide by zero.
-            with np.errstate(invalid="ignore", divide="ignore"):
-                result.correlation_matrix = numeric_df.corr()
-
-        if "covariance_matrix" in needed_analyses:
-            result.covariance_matrix = numeric_df.cov()
-
-        return result
 
 
 # ---------------------------------------------------------------------------

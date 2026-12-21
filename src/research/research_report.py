@@ -37,21 +37,21 @@ Typical usage::
 from __future__ import annotations
 
 import base64
-from datetime import datetime, timezone
 import html
 import io
 import logging
 import math
 import os
-from pathlib import Path
 import re
 import tempfile
-from typing import Any
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, ClassVar
 
 import pandas as pd
-from pandas_utils import as_series
 
 from math_engine.result import MathResult
+from pandas_utils import as_series
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +127,8 @@ class ResearchReportGenerator:
         time_series_result: Any = None,
         math_engine_result: Any = None,
         backtest_result: Any = None,
+        predictive_result: Any = None,
+        risk_analytics: Any = None,
         title: str = "QuantLab Research Report",
     ) -> None:
         self.df = df
@@ -140,6 +142,8 @@ class ResearchReportGenerator:
         self.time_series_result = time_series_result
         self.math_engine_result = math_engine_result
         self.backtest_result = backtest_result
+        self.predictive_result = predictive_result
+        self.risk_analytics = risk_analytics
         self.title = title
 
     # ------------------------------------------------------------------
@@ -156,135 +160,495 @@ class ResearchReportGenerator:
     @staticmethod
     def _style_css() -> str:
         """Return the CSS content used by the report stylesheet."""
-        return """body {
-    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        return """:root {
+    --ink: #0d1f29;
+    --ink-soft: #3c4e5a;
+    --muted: #667784;
+    --line: #dde4e9;
+    --line-strong: #c3ced6;
+    --paper: #edf1f4;
+    --card: #ffffff;
+    --brand: #0e4c5c;
+    --brand-deep: #0b2b36;
+    --gold: #c98a2e;
+    --font-display: 'Palatino Linotype', 'Book Antiqua', Palatino, 'Iowan Old Style', Georgia, serif;
+    --font-body: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
     margin: 0;
-    padding: 20px;
-    background-color: #f5f5f5;
-    color: #333;
-    line-height: 1.6;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-body);
+    font-size: 14.5px;
+    line-height: 1.62;
+    -webkit-font-smoothing: antialiased;
 }
-.container {
-    max-width: 1000px;
-    margin: 0 auto;
-    background: white;
-    padding: 30px;
+a { color: var(--brand); }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.masthead {
+    background: linear-gradient(120deg, var(--brand-deep) 0%, #10404f 55%, var(--brand-deep) 100%);
+    color: #e9f2f4;
+    border-bottom: 3px solid var(--gold);
+}
+.masthead-inner { max-width: 1180px; margin: 0 auto; padding: 30px 24px 28px; }
+.brandline { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+.brand-mark { font-family: var(--font-display); font-size: 19px; font-weight: 700; letter-spacing: 0.02em; color: #ffffff; }
+.brand-note { font-size: 12.5px; color: #a8c6ce; }
+.masthead h1 {
+    font-family: var(--font-display);
+    font-size: clamp(2rem, 4.4vw, 3rem);
+    font-weight: 600;
+    line-height: 1.08;
+    letter-spacing: -0.01em;
+    margin: 16px 0 12px;
+    color: #ffffff;
+}
+.masthead-meta { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0; font-size: 12.5px; color: #b9d3da; }
+.masthead-meta strong { color: #ffffff; font-weight: 600; }
+.container { max-width: 1180px; margin: 0 auto; padding: 30px 24px 56px; }
+.layout { display: grid; grid-template-columns: 196px minmax(0, 1fr); gap: 34px; align-items: start; }
+.sidebar { position: sticky; top: 20px; }
+.toc-title { font-family: var(--font-body); font-size: 13px; font-weight: 650; color: var(--muted); margin: 6px 0 10px 14px; }
+.toc ol { list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--line-strong); }
+.toc li a {
+    display: block;
+    margin-left: -1px;
+    padding: 5px 0 5px 14px;
+    border-left: 2px solid transparent;
+    color: var(--ink-soft);
+    font-size: 13px;
+    text-decoration: none;
+}
+.toc li a:hover, .toc li a:focus-visible { color: var(--brand); border-left-color: var(--brand); }
+.sheet {
+    min-width: 0;
+    background: var(--card);
+    border: 1px solid var(--line);
     border-radius: 8px;
-    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    box-shadow: 0 1px 2px rgba(13, 31, 41, 0.05), 0 12px 32px rgba(13, 31, 41, 0.05);
+    padding: 34px 46px 42px;
 }
-h1 {
-    color: #1a5276;
-    border-bottom: 3px solid #3498db;
-    padding-bottom: 10px;
+.kpi-band {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 30px;
 }
+.kpi { padding: 16px 18px 14px 0; }
+.kpi + .kpi { padding-left: 18px; border-left: 1px solid var(--line); }
+.kpi-label { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.kpi-value {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 29px;
+    line-height: 1.1;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+}
+.kpi-sub { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
 h2 {
-    color: #2c3e50;
-    border-bottom: 1px solid #ecf0f1;
-    padding-bottom: 8px;
-    margin-top: 30px;
+    font-family: var(--font-display);
+    font-size: 26px;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--ink);
+    margin: 34px 0 8px;
+    padding-top: 26px;
+    border-top: 1px solid var(--line);
 }
-h3 {
-    color: #34495e;
-    margin-top: 20px;
-}
-table {
-    border-collapse: collapse;
-    width: 100%;
-    margin: 15px 0;
-}
-th, td {
-    border: 1px solid #ddd;
-    padding: 8px 12px;
-    text-align: left;
-}
+.report-section:first-of-type h2 { margin-top: 0; padding-top: 0; border-top: 0; }
+h3 { font-size: 16.5px; font-weight: 650; color: var(--ink); margin: 24px 0 6px; }
+p { margin: 10px 0; color: var(--ink-soft); }
+.lede { font-family: var(--font-display); font-size: 19px; line-height: 1.5; color: var(--ink); max-width: 70ch; }
+.section-intro { font-size: 14px; color: var(--muted); max-width: 78ch; }
+.table-note { font-size: 12px; color: var(--muted); font-style: italic; }
+.summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 18px 30px; margin: 20px 0 4px; }
+.summary-block { border-left: 3px solid var(--brand); padding: 2px 0 2px 15px; }
+.summary-block h3 { margin: 0 0 4px; font-size: 14px; }
+.summary-block p, .summary-block ul { margin: 4px 0 0; font-size: 13.5px; color: var(--ink-soft); }
+.summary-block ul { padding-left: 18px; }
+.summary-block li { margin: 2px 0; }
+.verdict-overview { margin: 20px 0 6px; max-width: 560px; }
+.verdict-bar { display: flex; gap: 2px; height: 10px; border-radius: 999px; overflow: hidden; background: var(--line); }
+.verdict-bar .seg { display: block; height: 100%; }
+.seg-supported { background: #1c8a6c; }
+.seg-weak { background: #d99a2b; }
+.seg-not_supported { background: #9aa7b0; }
+.seg-unclear { background: #8a78c2; }
+.verdict-legend { display: flex; flex-wrap: wrap; gap: 4px 18px; list-style: none; margin: 8px 0 0; padding: 0; font-size: 12.5px; color: var(--ink-soft); }
+.verdict-legend .dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; }
+.dot-supported { background: #1c8a6c; }
+.dot-weak { background: #d99a2b; }
+.dot-not_supported { background: #9aa7b0; }
+.dot-unclear { background: #8a78c2; }
+.table-scroll { overflow-x: auto; margin: 12px 0 16px; }
+table { width: 100%; margin: 12px 0 16px; border-collapse: collapse; font-size: 13.5px; }
+.table-scroll table { margin: 0; min-width: 100%; }
 th {
-    background-color: #3498db;
-    color: white;
-}
-tr:nth-child(even) {
-    background-color: #f9f9f9;
-}
-.score-card {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 15px;
-    margin: 20px 0;
-}
-.score-item {
-    flex: 1;
-    min-width: 150px;
-    background: #ecf0f1;
-    padding: 15px;
-    border-radius: 6px;
-    text-align: center;
-}
-.score-value {
-    font-size: 28px;
-    font-weight: bold;
-    color: #2c3e50;
-}
-.score-label {
+    padding: 7px 14px 7px 0;
+    text-align: left;
     font-size: 12px;
-    color: #7f8c8d;
-    text-transform: uppercase;
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+    background: transparent;
+    border-bottom: 2px solid var(--line-strong);
 }
-.signal-item {
-    padding: 10px;
-    margin: 8px 0;
-    border-radius: 4px;
-    border-left: 4px solid;
+td {
+    padding: 9px 14px 9px 0;
+    vertical-align: top;
+    text-align: left;
+    color: var(--ink-soft);
+    border-bottom: 1px solid var(--line);
+    font-variant-numeric: tabular-nums;
 }
-.signal-positive {
-    background: #d4edda;
-    border-color: #28a745;
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: #f7fafb; }
+th.num, td.num { text-align: right; white-space: nowrap; padding-right: 18px; }
+.data-table td:first-child { color: var(--ink); }
+.findings-table { min-width: 820px; font-size: 12.8px; }
+.findings-table td { padding-top: 10px; padding-bottom: 10px; }
+.findings-table .claim-cell { min-width: 180px; font-weight: 600; color: var(--ink); }
+.findings-table .claim-cell[title] { cursor: help; }
+.verdict { display: inline-block; padding: 2px 9px; border: 1px solid transparent; border-radius: 999px; font-size: 11.5px; font-weight: 650; white-space: nowrap; }
+.verdict-supported { color: #0c5c47; background: #e3f3ed; border-color: #b9dfd1; }
+.verdict-weak { color: #7d4f00; background: #fbf0d9; border-color: #ecd5a6; }
+.verdict-not-supported { color: #4f5c64; background: #eef1f3; border-color: #d5dde2; }
+.verdict-unclear { color: #544685; background: #f0ebf9; border-color: #d8cff0; }
+.legend { margin: 6px 0 14px; font-size: 12px; color: var(--muted); line-height: 1.9; }
+.chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 14px 0 6px; }
+.chart-card { margin: 0; padding: 12px 12px 11px; background: #fbfcfd; border: 1px solid var(--line); border-radius: 6px; }
+.chart-card.wide { grid-column: 1 / -1; }
+.chart-card img { display: block; width: 100%; height: auto; background: #ffffff; border-radius: 3px; }
+.chart-card figcaption { margin-top: 8px; font-size: 12px; line-height: 1.45; color: var(--muted); }
+.chart-card figcaption strong { display: block; margin-bottom: 1px; font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.appendix { margin: 14px 0; padding: 0 16px; background: #fafbfc; border: 1px solid var(--line); border-radius: 6px; }
+.appendix summary { padding: 12px 0; font-size: 13.5px; font-weight: 600; color: var(--brand); cursor: pointer; }
+.appendix summary:hover { color: var(--ink); }
+.appendix[open] { padding-bottom: 12px; }
+.metadata-table { margin: 12px 0; font-size: 13.5px; }
+.metadata-table td { padding: 8px 14px 8px 0; border-bottom: 1px solid var(--line); }
+.metadata-table td:first-child { width: 190px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.metadata-table td:last-child { color: var(--ink); }
+.metadata-table tr:last-child td { border-bottom: 0; }
+.signal-item { margin: 8px 0; padding: 10px 14px; border-left: 3px solid; border-radius: 6px; font-size: 13.5px; }
+.signal-positive { background: #e9f5ef; border-color: #1c8a6c; }
+.signal-negative { background: #fbeeea; border-color: #c16346; }
+.signal-neutral { background: #f1f4f6; border-color: #8c99a3; }
+.recommendation-item { margin: 8px 0; padding: 10px 14px; border-left: 3px solid; border-radius: 6px; font-size: 13.5px; }
+.rec-priority-1 { background: #fbf0d9; border-color: #d99a2b; }
+.rec-priority-2 { background: #e8f2f5; border-color: #4a8fa3; }
+.rec-priority-3 { background: #f1f4f6; border-color: #8c99a3; }
+.score-card { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0; }
+.score-item { flex: 1; min-width: 140px; padding: 12px; background: #f7f9fa; border: 1px solid var(--line); border-radius: 6px; text-align: center; }
+.score-value { font-family: var(--font-display); font-size: 26px; font-weight: 600; color: var(--ink); }
+.score-label { font-size: 12px; color: var(--muted); }
+.interp-card { margin: 14px 0; padding: 14px 16px; border: 1px solid var(--line); border-left: 3px solid var(--brand); border-radius: 6px; background: #fbfcfd; }
+.interp-head { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-bottom: 8px; }
+.interp-claim { font-weight: 600; color: var(--ink); }
+.interp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px 22px; margin: 0; }
+.interp-grid dt { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 0 0 2px; }
+.interp-grid dd { margin: 0; font-size: 13.2px; color: var(--ink-soft); }
+.caveat { margin: 12px 0; padding: 10px 14px; background: #f7f4ea; border: 1px solid #e6dcc0; border-radius: 6px; font-size: 13px; color: var(--ink-soft); }
+.limits-list { font-size: 12.5px; color: var(--muted); }
+.method-notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px 26px; margin-top: 10px; }
+.method-notes h3 { margin: 0 0 3px; font-size: 13.5px; }
+.method-notes p { margin: 0; font-size: 12.8px; }
+.footer { max-width: 1180px; margin: 0 auto; padding: 0 24px 40px; color: var(--muted); font-size: 12px; }
+.footer-inner { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 18px; padding-top: 14px; border-top: 1px solid var(--line-strong); }
+@media (max-width: 920px) {
+    .layout { grid-template-columns: 1fr; gap: 0; }
+    .sidebar { display: none; }
+    .sheet { padding: 24px 20px 30px; }
+    .chart-grid { grid-template-columns: 1fr; }
+    .container { padding: 20px 14px 36px; }
+    .footer { padding: 0 14px 30px; }
 }
-.signal-negative {
-    background: #f8d7da;
-    border-color: #dc3545;
-}
-.signal-neutral {
-    background: #e2e3e5;
-    border-color: #6c757d;
-}
-.recommendation-item {
-    padding: 12px;
-    margin: 8px 0;
-    border-radius: 4px;
-    border-left: 4px solid;
-}
-.rec-priority-1 {
-    background: #fff3cd;
-    border-color: #ffc107;
-}
-.rec-priority-2 {
-    background: #d1ecf1;
-    border-color: #17a2b8;
-}
-.rec-priority-3 {
-    background: #e2e3e5;
-    border-color: #6c757d;
-}
-.chart-container {
-    margin: 20px 0;
-    text-align: center;
-}
-.chart-container img {
-    max-width: 100%;
-    border-radius: 4px;
-}
-.metadata-table td:first-child {
-    font-weight: bold;
-    width: 40%;
-}
-.footer {
-    margin-top: 40px;
-    padding-top: 15px;
-    border-top: 1px solid #ecf0f1;
-    color: #7f8c8d;
-    font-size: 12px;
-    text-align: center;
+@media print {
+    body { background: #ffffff; }
+    .sidebar, .footer { display: none; }
+    .sheet { border: 0; box-shadow: none; padding: 0; }
+    .masthead { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .report-section { break-inside: avoid-page; }
 }
 """
+
+    _VERDICT_ORDER = ("supported", "weak", "not_supported", "unclear")
+    _METADATA_LABELS: ClassVar[dict[str, str]] = {
+        "dataset_name": "Dataset name",
+        "dataset_type": "Dataset type",
+        "rows": "Rows",
+        "columns": "Columns",
+        "confidence": "Type confidence",
+        "engines": "Engines",
+        "pre_processing": "Pre-processing",
+        "asset": "Asset",
+        "timeframe": "Timeframe",
+        "system_time": "System time",
+    }
+
+    @classmethod
+    def _verdict_key(cls, verdict: Any) -> str:
+        """Normalize a finding verdict to one of the four report keys."""
+        text = str(verdict or "unclear").strip().lower().replace(" ", "_")
+        return text if text in cls._VERDICT_ORDER else "unclear"
+
+    @classmethod
+    def _verdict_badge(cls, verdict: Any) -> str:
+        """Return a colored pill for a finding verdict."""
+        key = cls._verdict_key(verdict)
+        return (
+            f'<span class="verdict verdict-{key.replace("_", "-")}">'
+            f"{cls._html_text(key.replace('_', ' '))}</span>"
+        )
+
+    @classmethod
+    def _evidence_rule_label(cls, finding: Any) -> str:
+        """Return a short label for the test-specific verdict rule."""
+        rule = str(getattr(finding, "rule", "two_condition") or "two_condition")
+        return "q only" if rule == "q_only" else "q + 95% interval"
+
+    @staticmethod
+    def _clip_text(value: Any, limit: int) -> str:
+        """Collapse whitespace and clip long text to *limit* characters."""
+        text = " ".join(str(value).split())
+        if len(text) > limit:
+            return text[: limit - 3].rstrip() + "..."
+        return text
+
+    @classmethod
+    def _format_optional_number(cls, value: Any, digits: int = 4) -> str:
+        """Format a finite number compactly, or return ``n/a``."""
+        if isinstance(value, (int, float)) and math.isfinite(float(value)):
+            return f"{float(value):.{digits}g}"
+        return "n/a"
+
+    @classmethod
+    def _format_percent(cls, value: Any, digits: int = 2) -> str | None:
+        """Format a finite fraction as a percent string, or return ``None``."""
+        if isinstance(value, (int, float)) and math.isfinite(float(value)):
+            return f"{float(value):.{digits}%}"
+        return None
+
+    @classmethod
+    def _format_metric_number(cls, value: Any, digits: int = 4) -> str:
+        """Format a non-percent metric for table display."""
+        text = cls._format_optional_number(value, digits)
+        return "Not Available" if text == "n/a" else text
+
+    @classmethod
+    def _format_periods(cls, value: Any) -> str | None:
+        """Format a period count for table display."""
+        if isinstance(value, (int, float)) and math.isfinite(float(value)):
+            return f"{float(value):.0f} periods"
+        return None
+
+    @staticmethod
+    def _is_math_result(value: Any) -> bool:
+        """Return True for MathResult objects, including copies from a reloaded module."""
+        if isinstance(value, MathResult):
+            return True
+        return (
+            hasattr(value, "analysis_name")
+            and hasattr(value, "value")
+            and hasattr(value, "interpretation")
+        )
+
+    @classmethod
+    def _format_math_value(cls, value: Any, limit: int = 64) -> str:
+        """Format a math-result value as plain text instead of a Python repr."""
+        if isinstance(value, pd.DataFrame):
+            columns = ", ".join(str(column) for column in value.columns[:4])
+            if len(value.columns) > 4:
+                columns += f", ... ({len(value.columns)} columns)"
+            summary = f"{len(value)} rows x {len(value.columns)} columns: {columns}"
+            return cls._clip_text(summary, limit)
+        if hasattr(value, "tolist") and not isinstance(value, (str, bytes)):
+            shape = getattr(value, "shape", None)
+            ndim = getattr(value, "ndim", 0)
+            if ndim and ndim > 1 and shape is not None:
+                size = " x ".join(str(part) for part in shape)
+                flat = value.ravel() if hasattr(value, "ravel") else value
+                first = cls._format_math_value(flat[0] if len(flat) else None, limit=24)
+                return f"{size} matrix, first value {first}"
+            value = value.tolist()
+        if value is None:
+            return "Not Available"
+        if isinstance(value, bool):
+            return str(value)
+        if isinstance(value, (int, float)):
+            text = cls._format_optional_number(value, 6)
+            return "Not Available" if text == "n/a" else text
+        if isinstance(value, (list, tuple)):
+            items = [
+                cls._format_math_value(item, limit=24)
+                for item in value
+                if not cls._is_missing_report_value(item)
+            ]
+            if not items:
+                return "Not Available"
+            shown = ", ".join(items[:4])
+            if len(items) > 4:
+                shown += f", ... ({len(items)} values)"
+            return cls._clip_text(shown, limit)
+        if isinstance(value, dict):
+            parts = [
+                f"{str(key).replace('_', ' ')}: {cls._format_math_value(item, limit=32)}"
+                for key, item in list(value.items())[:4]
+            ]
+            joined = "; ".join(parts)
+            if len(value) > 4:
+                joined += f"; ... ({len(value)} items)"
+            return cls._clip_text(joined, limit)
+        if cls._is_missing_report_value(value):
+            return "Not Available"
+        return cls._clip_text(value, limit)
+
+    @classmethod
+    def _kpi_card(cls, label: str, value: str, sub: str = "") -> str:
+        sub_html = f'<p class="kpi-sub">{cls._html_text(sub)}</p>' if sub else ""
+        return (
+            f'<div class="kpi"><p class="kpi-label">{cls._html_text(label)}</p>'
+            f'<p class="kpi-value">{cls._html_text(value)}</p>{sub_html}</div>'
+        )
+
+    def _kpi_band(self) -> str:
+        """Build the top strip of headline metrics."""
+        cards: list[str] = []
+        findings = getattr(self.statistical_result, "findings", None) or []
+        if findings:
+            counts: dict[str, int] = {}
+            for finding in findings:
+                key = self._verdict_key(getattr(finding, "verdict", "unclear"))
+                counts[key] = counts.get(key, 0) + 1
+            sub = ", ".join(
+                f"{counts.get(key, 0)} {key.replace('_', ' ')}"
+                for key in self._VERDICT_ORDER
+                if counts.get(key, 0)
+            )
+            cards.append(self._kpi_card("Evidence findings", str(len(findings)), sub))
+
+        if self.risk_result is not None:
+            drawdown = self._format_percent(getattr(self.risk_result, "max_drawdown", None))
+            if drawdown is not None:
+                cards.append(self._kpi_card("Max drawdown", drawdown, "Peak-to-trough decline"))
+            volatility = self._format_percent(
+                getattr(self.risk_result, "historical_volatility", None)
+            )
+            if volatility is not None:
+                cards.append(self._kpi_card("Historical volatility", volatility, "From observed returns"))
+
+        if self.probability_result is not None:
+            var = self._format_percent(getattr(self.probability_result, "var", None))
+            cvar = self._format_percent(getattr(self.probability_result, "cvar", None))
+            level = getattr(self.probability_result, "confidence_level", None)
+            if var is not None:
+                label = "Value at Risk"
+                if isinstance(level, (int, float)) and math.isfinite(float(level)):
+                    label = f"VaR ({float(level):.0%})"
+                cards.append(self._kpi_card(label, var, f"CVaR {cvar}" if cvar else ""))
+
+        if not cards:
+            return ""
+        return f'<section class="kpi-band" aria-label="Key metrics">{"".join(cards)}</section>'
+
+    @classmethod
+    def _render_findings_table(cls, findings: list[Any]) -> str:
+        """Render evidence findings as a readable table with verdict pills."""
+        rows: list[str] = []
+        for finding in findings:
+            lower = getattr(finding, "ci_lower", None)
+            upper = getattr(finding, "ci_upper", None)
+            if isinstance(lower, (int, float)) and isinstance(upper, (int, float)):
+                interval = (
+                    f"[{cls._format_optional_number(lower)}, "
+                    f"{cls._format_optional_number(upper)}]"
+                )
+            else:
+                interval = "n/a"
+            basis = str(getattr(finding, "basis", "")).replace("_", " ")
+            interpretation = cls._html_text(getattr(finding, "interpretation", ""))
+            rows.append(
+                "<tr>"
+                f'<td class="claim-cell" title="{interpretation}">'
+                f'{cls._html_text(getattr(finding, "claim", ""))}</td>'
+                f"<td>{cls._html_text(basis)}</td>"
+                f'<td class="num">{cls._html_text(cls._format_optional_number(getattr(finding, "estimate", None)))}</td>'
+                f'<td class="num">{cls._html_text(interval)}</td>'
+                f"<td>{cls._html_text(getattr(finding, 'test', ''))}</td>"
+                f"<td>{cls._html_text(cls._evidence_rule_label(finding))}</td>"
+                f'<td class="num">{cls._html_text(cls._format_optional_number(getattr(finding, "p_value", None)))}</td>'
+                f'<td class="num">{cls._html_text(cls._format_optional_number(getattr(finding, "q_value", None)))}</td>'
+                f"<td>{cls._verdict_badge(getattr(finding, 'verdict', 'unclear'))}</td>"
+                "</tr>"
+            )
+        return (
+            '<div class="table-scroll"><table class="findings-table">'
+            "<thead><tr><th>Claim</th><th>Basis</th>"
+            '<th class="num">Estimate</th><th class="num">95% interval</th>'
+            '<th>Test</th><th>Rule</th><th class="num">p-value</th><th class="num">q-value</th>'
+            "<th>Verdict</th></tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody></table></div>"
+        )
+
+    @classmethod
+    def _verdict_overview(cls, findings: list[Any]) -> str:
+        """Render a stacked bar and legend for the verdict split."""
+        counts: dict[str, int] = {}
+        for finding in findings:
+            key = cls._verdict_key(getattr(finding, "verdict", "unclear"))
+            counts[key] = counts.get(key, 0) + 1
+        segments: list[str] = []
+        legend: list[str] = []
+        for key in cls._VERDICT_ORDER:
+            count = counts.get(key, 0)
+            if not count:
+                continue
+            segments.append(f'<span class="seg seg-{key}" style="flex: {count}"></span>')
+            legend.append(
+                f'<li><span class="dot dot-{key}" aria-hidden="true"></span>'
+                f"{count} {cls._html_text(key.replace('_', ' '))}</li>"
+            )
+        if not segments:
+            return ""
+        summary = ", ".join(
+            f"{counts.get(key, 0)} {key.replace('_', ' ')}"
+            for key in cls._VERDICT_ORDER
+            if counts.get(key, 0)
+        )
+        return (
+            '<div class="verdict-overview">'
+            f'<div class="verdict-bar" role="img" aria-label="Verdict split: {cls._html_text(summary)}">'
+            f"{''.join(segments)}</div>"
+            f'<ul class="verdict-legend">{"".join(legend)}</ul>'
+            "</div>"
+        )
+
+    @staticmethod
+    def _price_column(df: pd.DataFrame) -> str | None:
+        """Return the first recognized price-like column name in *df*."""
+        for candidate in (
+            "close", "midpoint", "price", "adj_close", "closing_price",
+            "settle", "settlement",
+        ):
+            if candidate in df.columns:
+                return candidate
+        return None
+
+    @classmethod
+    def _figure_html(
+        cls, img: str, alt: str, title: str, caption: str, *, wide: bool = False
+    ) -> str:
+        css_class = "chart-card wide" if wide else "chart-card"
+        return (
+            f'<figure class="{css_class}">'
+            f'<img src="data:image/png;base64,{img}" alt="{cls._html_text(alt)}" />'
+            f"<figcaption><strong>{cls._html_text(title)}</strong>"
+            f"{cls._html_text(caption)}</figcaption></figure>"
+        )
 
     @staticmethod
     def _is_missing_report_value(value: Any) -> bool:
@@ -300,7 +664,7 @@ tr:nth-child(even) {
             return len(value) == 0
         try:
             return bool(pd.isna(value))
-        except Exception:
+        except Exception:  # noqa: BLE001
             return False
 
     @classmethod
@@ -377,8 +741,8 @@ tr:nth-child(even) {
         html = re.sub(r'(?i)\b(?:nan|none|nat)\b', "Not Available", html)
         html = html.replace("\n", "")
         if len(df) > max_rows:
-            html += f"<p><em>Showing {max_rows} of {len(df)} rows.</em></p>"
-        return html
+            html += f'<p class="table-note">Showing {max_rows} of {len(df)} rows.</p>'
+        return f'<div class="table-scroll">{html}</div>'
 
     @staticmethod
     def _fig_to_base64(fig) -> str:
@@ -408,72 +772,120 @@ tr:nth-child(even) {
     def _section_executive_summary(self) -> str:
         """Generate a concise executive summary based on the actual computed results."""
         parts = ["<h2>Executive Summary</h2>"]
-        summary_lines: list[str] = []
+        findings = getattr(self.statistical_result, "findings", None) or []
+        verdict_counts: dict[str, int] = {}
+        for finding in findings:
+            key = self._verdict_key(getattr(finding, "verdict", "unclear"))
+            verdict_counts[key] = verdict_counts.get(key, 0) + 1
 
+        lede_bits: list[str] = []
         if self.df is not None:
-            summary_lines.append(
-                f"Dataset size: {len(self.df)} rows × {len(self.df.columns)} columns.",  # noqa: RUF001
+            lede_bits.append(
+                f"This report examines {len(self.df)} rows across "
+                f"{len(self.df.columns)} columns."
             )
-
         if self.dataset_metadata and isinstance(self.dataset_metadata, dict):
             dataset_type = self.dataset_metadata.get("dataset_type")
-            if dataset_type:
-                summary_lines.append(
-                    f"Dataset type: {self._html_text(dataset_type)}."
+            if dataset_type is not None and not self._is_missing_report_value(dataset_type):
+                lede_bits.append(f"Dataset type: {dataset_type}.")
+        if findings:
+            supported_count = verdict_counts.get("supported", 0)
+            lede_bits.append(
+                f"Of {len(findings)} statistical findings, {supported_count} "
+                f"{'is' if supported_count == 1 else 'are'} supported by the data "
+                "after multiple-testing adjustment. Each finding is judged by the "
+                "rule for its test: mean and serial-correlation findings use the "
+                "95% interval and the adjusted q-value; normality findings use "
+                "the q-value only."
+            )
+
+        blocks: list[str] = []
+        if findings:
+            supported = [
+                finding
+                for finding in findings
+                if self._verdict_key(getattr(finding, "verdict", "unclear")) == "supported"
+            ]
+            weak = [
+                finding
+                for finding in findings
+                if self._verdict_key(getattr(finding, "verdict", "unclear")) == "weak"
+            ]
+            if supported:
+                items = "".join(
+                    f"<li>{self._html_text(self._clip_text(getattr(f, 'claim', ''), 90))}"
+                    f" (q = {self._html_text(self._format_optional_number(getattr(f, 'q_value', None)))})</li>"
+                    for f in supported[:3]
+                )
+                blocks.append(
+                    '<div class="summary-block"><h3>What the data supports</h3>'
+                    f"<ul>{items}</ul></div>"
+                )
+            else:
+                blocks.append(
+                    '<div class="summary-block"><h3>What the data supports</h3>'
+                    "<p>No finding passed both the interval and the q-value rule.</p></div>"
+                )
+            if weak:
+                items = "".join(
+                    f"<li>{self._html_text(self._clip_text(getattr(f, 'claim', ''), 90))}"
+                    f" (q = {self._html_text(self._format_optional_number(getattr(f, 'q_value', None)))})</li>"
+                    for f in weak[:3]
+                )
+                blocks.append(
+                    '<div class="summary-block"><h3>Weak signals</h3>'
+                    f"<ul>{items}</ul></div>"
+                )
+            else:
+                blocks.append(
+                    '<div class="summary-block"><h3>Weak signals</h3>'
+                    "<p>No partial signals were flagged in this sample.</p></div>"
                 )
 
-        if self.statistical_result is not None:
-            summary = getattr(self.statistical_result, "summary", None)
-            if isinstance(summary, pd.DataFrame) and not summary.empty:
-                numeric_cols = [col for col in summary.columns if col not in {"count"}]
-                if numeric_cols:
-                    first_col = summary.index[0] if not summary.empty else None
-                    if first_col is not None:
-                        summary_lines.append(
-                            "Statistical observation: "
-                            f"{self._html_text(first_col)} has mean "
-                            f"{self._html_text(summary.loc[first_col, 'mean'] if 'mean' in summary.columns else 'available')} "
-                            f"and std "
-                            f"{self._html_text(summary.loc[first_col, 'std'] if 'std' in summary.columns else 'available')}."
-                        )
-
+        risk_items: list[str] = []
         if self.risk_result is not None:
-            risk_bits = []
-            if hasattr(self.risk_result, "max_drawdown"):
-                risk_bits.append(f"max drawdown {self.risk_result.max_drawdown:.4f}")
-            if hasattr(self.risk_result, "historical_volatility"):
-                risk_bits.append(f"historical volatility {self.risk_result.historical_volatility:.4f}")
-            if risk_bits:
-                summary_lines.append(f"Risk observation: {', '.join(risk_bits)}.")
-
+            drawdown = self._format_percent(getattr(self.risk_result, "max_drawdown", None))
+            if drawdown is not None:
+                risk_items.append(f"Max drawdown: {drawdown}")
+            vol = self._format_percent(getattr(self.risk_result, "historical_volatility", None))
+            if vol is not None:
+                risk_items.append(f"Historical volatility: {vol}")
         if self.probability_result is not None:
-            prob_bits = []
-            if hasattr(self.probability_result, "var"):
-                prob_bits.append(f"VaR {self.probability_result.var:.6f}")
-            if hasattr(self.probability_result, "cvar"):
-                prob_bits.append(f"CVaR {self.probability_result.cvar:.6f}")
-            if prob_bits:
-                summary_lines.append(f"Probability observation: {', '.join(prob_bits)}.")
-
+            var = self._format_percent(getattr(self.probability_result, "var", None))
+            if var is not None:
+                risk_items.append(f"Value at Risk: {var}")
+            cvar = self._format_percent(getattr(self.probability_result, "cvar", None))
+            if cvar is not None:
+                risk_items.append(f"CVaR: {cvar}")
         if self.signals:
             pos = sum(1 for s in self.signals if getattr(s, "direction", None) == "positive")
             neg = sum(1 for s in self.signals if getattr(s, "direction", None) == "negative")
-            summary_lines.append(
-                f"Signal overview: {pos} positive, {neg} negative, and {len(self.signals) - pos - neg} neutral signals."
+            risk_items.append(
+                f"Signals: {pos} positive, {neg} negative, "
+                f"{len(self.signals) - pos - neg} neutral"
             )
-
         if self.recommendations:
-            summary_lines.append(
-                f"Recommendation count: {len(self.recommendations)} actionable items were generated."
+            risk_items.append(f"Recommendations: {len(self.recommendations)} actionable items")
+        if risk_items:
+            items = "".join(f"<li>{self._html_text(text)}</li>" for text in risk_items)
+            blocks.append(
+                '<div class="summary-block"><h3>Risk at a glance</h3>'
+                f"<ul>{items}</ul></div>"
             )
 
-        if not summary_lines:
+        if not lede_bits and not blocks:
             parts.append(
                 "<p><em>Executive summary unavailable because no analysis results were generated for this dataset configuration.</em></p>"
             )
             return "\n".join(parts)
 
-        parts.append("<p>" + " ".join(summary_lines) + "</p>")
+        if lede_bits:
+            parts.append(f'<p class="lede">{self._html_text(" ".join(lede_bits))}</p>')
+        if findings:
+            parts.append(self._verdict_overview(findings))
+        if blocks:
+            parts.append(f'<div class="summary-grid">{"".join(blocks)}</div>')
+
         return "\n".join(parts)
 
     @classmethod
@@ -481,6 +893,16 @@ tr:nth-child(even) {
         """Render metadata values in a human-readable, report-safe form."""
         formatted = cls._format_report_value(value)
         return formatted if formatted != "Not Available" else "Not Available"
+
+    @classmethod
+    def _format_metadata_label(cls, key: Any) -> str:
+        """Turn a metadata key into a readable row label."""
+        text = str(key).strip()
+        label = cls._METADATA_LABELS.get(text.lower())
+        if label:
+            return label
+        cleaned = text.replace("_", " ").strip()
+        return cleaned[:1].upper() + cleaned[1:] if cleaned else "Field"
 
     def _section_dataset_metadata(self) -> str:
         """Generate the dataset metadata section."""
@@ -496,7 +918,7 @@ tr:nth-child(even) {
                 else:
                     formatted_value = self._format_metadata_value(value)
                 rows.append(
-                    f"<tr><td>{self._html_text(key)}</td>"
+                    f"<tr><td>{self._html_text(self._format_metadata_label(key))}</td>"
                     f"<td>{self._html_text(formatted_value)}</td></tr>"
                 )
             if rows:
@@ -549,46 +971,58 @@ tr:nth-child(even) {
             return "\n".join(parts)
 
         # Build a summary table of all math results
+        show_interpretation = any(
+            self._is_math_result(result)
+            and bool(str(getattr(result, "interpretation", "") or "").strip())
+            for result in self.math_engine_result.values()
+        )
         math_data = []
         for name, result in self.math_engine_result.items():
-            if isinstance(result, MathResult):
-                value_str = str(result.value)
-                if len(value_str) > 80:
-                    value_str = value_str[:77] + "..."
-                math_data.append(
-                    {
-                        "Analysis": name,
-                        "Description": result.description,
-                        "Value": value_str,
-                        "Interpretation": result.interpretation,
-                    }
-                )
-            else:
-                math_data.append(
-                    {
-                        "Analysis": name,
-                        "Description": "",
-                        "Value": str(result),
-                        "Interpretation": "",
-                    }
-                )
+            is_result = self._is_math_result(result)
+            value = result.value if is_result else result
+            row = {
+                "Analysis": str(name).replace("_", " "),
+                "Value": self._format_math_value(value),
+            }
+            if show_interpretation:
+                interpretation = getattr(result, "interpretation", "") if is_result else ""
+                row["Interpretation"] = self._clip_text(interpretation, 170)
+            math_data.append(row)
 
-        if math_data:
-            parts.append(self._df_to_html_table(pd.DataFrame(math_data)))
+        parts.append(
+            '<p class="section-intro">The math engine ran '
+            f"{len(math_data)} checks, covering descriptive statistics, linear "
+            "algebra, optimization, probability, stochastic processes, "
+            "information theory, spectral analysis, and hypothesis tests. "
+            "Open the table to see every result.</p>"
+        )
 
-        # Display warnings if any
+        # Collect warnings if any
         warnings = []
         for name, result in self.math_engine_result.items():
-            if isinstance(result, MathResult) and result.warnings:
+            if self._is_math_result(result) and getattr(result, "warnings", None):
                 for w in result.warnings:
                     warnings.append(
                         f"<li><strong>{self._html_text(name)}</strong>: "
                         f"{self._html_text(w)}</li>"
                     )
+
+        appendix_parts = [
+            (
+                '<details class="appendix"><summary>View all '
+                f"{len(math_data)} mathematical checks</summary>"
+            )
+        ]
+        if math_data:
+            appendix_parts.append(
+                self._df_to_html_table(pd.DataFrame(math_data), max_rows=len(math_data))
+            )
         if warnings:
-            parts.append("<h3>Warnings</h3><ul>")
-            parts.extend(warnings)
-            parts.append("</ul>")
+            appendix_parts.append("<h3>Warnings</h3><ul>")
+            appendix_parts.extend(warnings)
+            appendix_parts.append("</ul>")
+        appendix_parts.append("</details>")
+        parts.append("".join(appendix_parts))
 
         return "\n".join(parts)
 
@@ -599,6 +1033,28 @@ tr:nth-child(even) {
         if self.statistical_result is None:
             parts.append("<p><em>No statistical analysis available.</em></p>")
             return "\n".join(parts)
+
+        # Evidence findings: estimates, uncertainty, and adjusted significance.
+        findings = getattr(self.statistical_result, "findings", None)
+        if findings:
+            parts.append("<h3>Evidence Findings</h3>")
+            parts.append(
+                "<p>Each finding shows the estimate, its 95% block-bootstrap "
+                "interval, the raw p-value, and the Benjamini-Hochberg adjusted "
+                "q-value used across the tested columns. Hover a claim to read the "
+                "full interpretation.</p>"
+            )
+            parts.append(self._render_findings_table(findings))
+            parts.append(
+                '<p class="legend">Test-specific verdict rules: '
+                f'{self._verdict_badge("supported")} the rule for the test passes. '
+                "Mean and serial-correlation findings need q &lt; 0.05 and a 95% "
+                "interval that excludes zero. Normality (Jarque-Bera) findings "
+                "have no interval and need q &lt; 0.05. "
+                f'{self._verdict_badge("weak")} one of two conditions holds. '
+                f'{self._verdict_badge("not_supported")} no condition holds. '
+                f'{self._verdict_badge("unclear")} too few observations.</p>'
+            )
 
         # Summary statistics
         summary = getattr(self.statistical_result, "summary", None)
@@ -611,6 +1067,10 @@ tr:nth-child(even) {
             elif hasattr(summary, "to_frame"):
                 summary_df = summary.to_frame().T
             if summary_df is not None and not summary_df.empty:
+                summary_df = summary_df.reset_index()
+                summary_columns = list(summary_df.columns)
+                summary_columns[0] = "Column"
+                summary_df.columns = summary_columns
                 parts.append("<h3>Summary Statistics</h3>")
                 parts.append(self._df_to_html_table(summary_df))
 
@@ -652,10 +1112,13 @@ tr:nth-child(even) {
 
         # Correlation matrix
         if not self.statistical_result.correlation_matrix.empty:
+            corr_df = self.statistical_result.correlation_matrix.round(4).copy()
+            corr_df = corr_df.reset_index()
+            corr_columns = list(corr_df.columns)
+            corr_columns[0] = "Column"
+            corr_df.columns = corr_columns
             parts.append("<h3>Correlation Matrix</h3>")
-            parts.append(
-                self._df_to_html_table(self.statistical_result.correlation_matrix.round(4))
-            )
+            parts.append(self._df_to_html_table(corr_df))
 
         return "\n".join(parts)
 
@@ -667,18 +1130,175 @@ tr:nth-child(even) {
             parts.append("<p><em>No risk analysis available.</em></p>")
             return "\n".join(parts)
 
-        risk_data = [
-            {"Metric": "Max Drawdown", "Value": f"{self.risk_result.max_drawdown:.4f}"},
-            {"Metric": "Sortino Ratio", "Value": f"{self.risk_result.sortino_ratio:.4f}"},
-            {"Metric": "Calmar Ratio", "Value": f"{self.risk_result.calmar_ratio:.4f}"},
-            {"Metric": "Beta", "Value": f"{self.risk_result.beta:.4f}"},
-            {
-                "Metric": "Historical Volatility",
-                "Value": f"{self.risk_result.historical_volatility:.4f}",
-            },
-            {"Metric": "Tracking Error", "Value": f"{self.risk_result.tracking_error:.4f}"},
+        expected_shortfall = getattr(self.risk_result, "expected_shortfall", None)
+        if expected_shortfall is None:
+            expected_shortfall = getattr(self.risk_result, "cvar_cva_value", None)
+        rolling_window = getattr(self.risk_result, "rolling_drawdown_window", None) or 20
+        risk_rows = [
+            (
+                "Max Drawdown",
+                self._format_percent(getattr(self.risk_result, "max_drawdown", None)),
+            ),
+            (
+                "Sortino Ratio",
+                self._format_metric_number(getattr(self.risk_result, "sortino_ratio", None)),
+            ),
+            (
+                "Calmar Ratio",
+                self._format_metric_number(getattr(self.risk_result, "calmar_ratio", None)),
+            ),
+            ("Beta", self._format_metric_number(getattr(self.risk_result, "beta", None))),
+            (
+                "Historical Volatility",
+                self._format_percent(getattr(self.risk_result, "historical_volatility", None)),
+            ),
+            (
+                "Tracking Error",
+                self._format_percent(getattr(self.risk_result, "tracking_error", None)),
+            ),
+            (
+                "Expected Shortfall (95%)",
+                self._format_percent(expected_shortfall),
+            ),
+            (
+                "Downside Deviation (annualized)",
+                self._format_percent(getattr(self.risk_result, "downside_deviation", None)),
+            ),
+            (
+                "Max Drawdown Recovery Time",
+                self._format_periods(getattr(self.risk_result, "max_recovery_time", None)),
+            ),
+            (
+                "Longest Recovery Time",
+                self._format_periods(getattr(self.risk_result, "longest_recovery_time", None)),
+            ),
+            (
+                f"Worst Rolling Drawdown ({rolling_window}-period window)",
+                self._format_percent(
+                    getattr(self.risk_result, "worst_rolling_drawdown", None)
+                ),
+            ),
         ]
+        risk_data = [
+            {"Metric": label, "Value": "Not Available" if value is None else value}
+            for label, value in risk_rows
+        ]
+        parts.append(
+            '<p class="section-intro">Drawdown, volatility, tracking error, expected '
+            "shortfall, downside deviation, and rolling drawdown are shown as "
+            "percentages. Sortino, Calmar, and beta are shown as ratios. Recovery "
+            "times are shown in observation periods.</p>"
+        )
         parts.append(self._df_to_html_table(pd.DataFrame(risk_data)))
+
+        analytics = self.risk_analytics
+        if analytics is not None:
+            scenarios = getattr(analytics, "stress_scenarios", None) or []
+            parts.append("<h3>Stress and Historical Scenario Analysis</h3>")
+            if scenarios:
+                scenario_rows = [
+                    {
+                        "Scenario": row.get("scenario", ""),
+                        "Horizon (periods)": row.get("horizon_periods", ""),
+                        "Cumulative return": self._format_percent(
+                            row.get("cumulative_return"), 2
+                        )
+                        or "Not Available",
+                        "Per-period return": self._format_percent(
+                            row.get("per_period_return"), 2
+                        )
+                        or "Not Available",
+                    }
+                    for row in scenarios
+                ]
+                parts.append(self._df_to_html_table(pd.DataFrame(scenario_rows)))
+                parts.append(
+                    '<p class="table-note">Historical scenarios show the worst '
+                    "windows in this sample. Sigma scenarios apply a fixed down move "
+                    "of two or three standard deviations below the mean period "
+                    "return. They are not forecasts.</p>"
+                )
+            else:
+                parts.append(
+                    "<p><em>No stress scenarios were computed for this return series.</em></p>"
+                )
+
+            monte_carlo = getattr(analytics, "monte_carlo", None) or {}
+            parts.append("<h3>Monte Carlo Portfolio Simulation</h3>")
+            if monte_carlo:
+                monte_rows = [
+                    ("Horizon (periods)", str(monte_carlo.get("horizon_steps", "Not Available"))),
+                    ("Scenarios", str(monte_carlo.get("n_scenarios", "Not Available"))),
+                    ("Seed", str(monte_carlo.get("seed", "Not Available"))),
+                    (
+                        "Mean terminal return",
+                        self._format_percent(monte_carlo.get("mean_return"), 2),
+                    ),
+                    (
+                        "Median terminal return",
+                        self._format_percent(monte_carlo.get("median_return"), 2),
+                    ),
+                    (
+                        "5th percentile terminal return",
+                        self._format_percent(monte_carlo.get("q05"), 2),
+                    ),
+                    (
+                        "95th percentile terminal return",
+                        self._format_percent(monte_carlo.get("q95"), 2),
+                    ),
+                    ("VaR (95%)", self._format_percent(monte_carlo.get("var"), 2)),
+                    ("CVaR (95%)", self._format_percent(monte_carlo.get("cvar"), 2)),
+                    (
+                        "Probability of loss",
+                        self._format_percent(monte_carlo.get("probability_of_loss"), 1),
+                    ),
+                ]
+                monte_data = [
+                    {"Metric": label, "Value": value if value is not None else "Not Available"}
+                    for label, value in monte_rows
+                ]
+                parts.append(self._df_to_html_table(pd.DataFrame(monte_data)))
+                parts.append(
+                    '<p class="table-note">Terminal returns come from seeded '
+                    "simulated paths that assume normal period returns with constant "
+                    "mean and covariance. Real returns can have fatter tails.</p>"
+                )
+            else:
+                parts.append(
+                    "<p><em>Monte Carlo simulation was not available for this return series.</em></p>"
+                )
+
+            parts.append("<h3>Correlation and Covariance of Returns</h3>")
+            correlation_columns = getattr(analytics, "correlation_columns", None) or []
+            if correlation_columns:
+                corr_df = pd.DataFrame.from_dict(
+                    getattr(analytics, "correlation_matrix", {}) or {},
+                    orient="index",
+                )
+                cov_df = pd.DataFrame.from_dict(
+                    getattr(analytics, "covariance_matrix", {}) or {},
+                    orient="index",
+                )
+                parts.append(
+                    f"<p class='table-note'>{getattr(analytics, 'n_matrix_observations', 0)} "
+                    "aligned observations across: "
+                    f"{self._html_text(', '.join(correlation_columns))}.</p>"
+                )
+                parts.append("<h3>Correlation Matrix</h3>")
+                parts.append(self._df_to_html_table(corr_df.round(4), max_rows=len(corr_df)))
+                parts.append("<h3>Covariance Matrix</h3>")
+                parts.append(self._df_to_html_table(cov_df.round(6), max_rows=len(cov_df)))
+            else:
+                parts.append(
+                    "<p><em>Correlation and covariance were not available for this "
+                    "dataset. They need at least two numeric return series with three "
+                    "or more aligned observations.</em></p>"
+                )
+
+            warnings = getattr(analytics, "warnings", None) or []
+            if warnings:
+                items = "".join(f"<li>{self._html_text(item)}</li>" for item in warnings)
+                parts.append(f'<ul class="limits-list">{items}</ul>')
 
         return "\n".join(parts)
 
@@ -690,19 +1310,564 @@ tr:nth-child(even) {
             parts.append("<p><em>No probability analysis available.</em></p>")
             return "\n".join(parts)
 
-        prob_data = [
-            {"Metric": "Value at Risk (VaR)", "Value": f"{self.probability_result.var:.6f}"},
-            {"Metric": "Conditional VaR (CVaR)", "Value": f"{self.probability_result.cvar:.6f}"},
-            {"Metric": "CI Lower", "Value": f"{self.probability_result.ci_lower:.6f}"},
-            {"Metric": "CI Upper", "Value": f"{self.probability_result.ci_upper:.6f}"},
-            {
-                "Metric": "Confidence Level",
-                "Value": f"{self.probability_result.confidence_level:.0%}",
-            },
-            {"Metric": "Bootstrap Samples", "Value": len(self.probability_result.bootstrap_means)},
+        level = getattr(self.probability_result, "confidence_level", None)
+        if isinstance(level, (int, float)) and math.isfinite(float(level)):
+            level_text = f"{float(level):.0%}"
+            ci_prefix = f"Mean Return {level_text} CI"
+        else:
+            level_text = "Not Available"
+            ci_prefix = "Mean Return CI"
+        bootstrap_means = getattr(self.probability_result, "bootstrap_means", None)
+        bootstrap_count = (
+            len(bootstrap_means)
+            if bootstrap_means is not None and hasattr(bootstrap_means, "__len__")
+            else "Not Available"
+        )
+        prob_rows = [
+            (
+                "Value at Risk (VaR)",
+                self._format_percent(getattr(self.probability_result, "var", None)),
+            ),
+            (
+                "Conditional VaR (CVaR)",
+                self._format_percent(getattr(self.probability_result, "cvar", None)),
+            ),
+            (
+                f"{ci_prefix} Lower",
+                self._format_percent(getattr(self.probability_result, "ci_lower", None)),
+            ),
+            (
+                f"{ci_prefix} Upper",
+                self._format_percent(getattr(self.probability_result, "ci_upper", None)),
+            ),
+            ("Confidence Level", level_text),
+            ("Bootstrap Samples", bootstrap_count),
         ]
+        prob_data = [
+            {"Metric": label, "Value": "Not Available" if value is None else value}
+            for label, value in prob_rows
+        ]
+        parts.append(
+            '<p class="section-intro">All figures are shown as percentages, except '
+            "the sample count. The confidence interval is a bootstrap interval for "
+            "the mean return, not for Value at Risk.</p>"
+        )
         parts.append(self._df_to_html_table(pd.DataFrame(prob_data)))
 
+        return "\n".join(parts)
+
+    def _section_predictive_validation(self) -> str:
+        """Render walk-forward out-of-sample predictive validation."""
+        parts = ["<h2>Predictive Validation</h2>"]
+        result = self.predictive_result
+        if result is None:
+            parts.append(
+                "<p><em>Predictive validation was not generated because the dataset "
+                "did not provide a usable price series.</em></p>"
+            )
+            return "\n".join(parts)
+
+        if not getattr(result, "n_predictions", 0):
+            warnings = getattr(result, "warnings", None) or []
+            detail = " ".join(str(item) for item in warnings) or (
+                "Not enough observations to score a walk-forward forecast."
+            )
+            parts.append(f'<p class="section-intro">{self._html_text(detail)}</p>')
+            return "\n".join(parts)
+
+        parts.append(
+            '<p class="section-intro">Walk-forward test of the '
+            f"{self._html_text(getattr(result, 'model', 'Rolling mean return'))} "
+            "forecast on "
+            f"{self._html_text(getattr(result, 'column', 'price'))} returns. Each "
+            "forecast uses only earlier observations and is scored on the next "
+            "realised return. Benchmarks are a random walk (zero forecast) and an "
+            "expanding mean, both scored on the same out-of-sample periods.</p>"
+        )
+
+        settings_rows = [
+            {"Metric": "Price column", "Value": getattr(result, "column", "") or "Not Available"},
+            {"Metric": "Return observations", "Value": str(getattr(result, "n_observations", 0))},
+            {"Metric": "Out-of-sample predictions", "Value": str(getattr(result, "n_predictions", 0))},
+            {"Metric": "Training window", "Value": str(getattr(result, "train_window", 0))},
+            {"Metric": "Rolling window", "Value": str(getattr(result, "rolling_window", 0))},
+        ]
+        if getattr(result, "oos_start", "") or getattr(result, "oos_end", ""):
+            settings_rows.append(
+                {
+                    "Metric": "Out-of-sample range",
+                    "Value": f"{getattr(result, 'oos_start', '')} to {getattr(result, 'oos_end', '')}",
+                }
+            )
+        parts.append(self._df_to_html_table(pd.DataFrame(settings_rows)))
+
+        models = getattr(result, "models", None) or {}
+        if models:
+            rows = []
+            for name, metrics in models.items():
+                rows.append(
+                    {
+                        "Model": name,
+                        "MAE": self._format_percent(metrics.get("mae"), 3) or "Not Available",
+                        "RMSE": self._format_percent(metrics.get("rmse"), 3) or "Not Available",
+                        "Bias": self._format_percent(metrics.get("bias"), 3) or "Not Available",
+                        "Directional accuracy": self._format_percent(
+                            metrics.get("directional_accuracy"), 1
+                        ) or "Not Available",
+                    }
+                )
+            parts.append("<h3>Out-of-Sample Forecast Error and Benchmarks</h3>")
+            parts.append(
+                '<p class="table-note">Errors are shown as percentages of one '
+                "period's return. Lower MAE and RMSE are better. Directional "
+                "accuracy is the share of periods where forecast and realised "
+                "return have the same sign.</p>"
+            )
+            parts.append(self._df_to_html_table(pd.DataFrame(rows)))
+
+        accuracy = getattr(result, "rolling_accuracy", None) or {}
+        ic_stats = getattr(result, "rolling_ic", None) or {}
+        stability = getattr(result, "signal_stability", None) or {}
+        rolling_rows = [
+            (
+                "Mean rolling hit rate",
+                self._format_percent(accuracy.get("mean"), 1),
+            ),
+            (
+                "Lowest rolling hit rate",
+                self._format_percent(accuracy.get("min"), 1),
+            ),
+            (
+                "Highest rolling hit rate",
+                self._format_percent(accuracy.get("max"), 1),
+            ),
+            (
+                "Share of windows above 50%",
+                self._format_percent(accuracy.get("share_above_half"), 1),
+            ),
+            (
+                "Mean rolling information coefficient",
+                self._format_optional_number(ic_stats.get("mean"), 4),
+            ),
+            (
+                "Share of rolling IC positive",
+                self._format_percent(ic_stats.get("share_positive"), 1),
+            ),
+            (
+                "Sign persistence",
+                self._format_percent(stability.get("sign_persistence"), 1),
+            ),
+            (
+                "Share of periods long",
+                self._format_percent(stability.get("share_long"), 1),
+            ),
+        ]
+        rolling_data = [
+            {"Metric": label, "Value": value if value is not None else "Not Available"}
+            for label, value in rolling_rows
+        ]
+        parts.append("<h3>Rolling Predictive Accuracy and Signal Stability</h3>")
+        parts.append(self._df_to_html_table(pd.DataFrame(rolling_data)))
+
+        sub_periods = getattr(result, "sub_periods", None) or []
+        if sub_periods:
+            rows = [
+                {
+                    "Period": row.get("period", ""),
+                    "Predictions": row.get("predictions", 0),
+                    "Hit rate": self._format_percent(row.get("hit_rate"), 1) or "Not Available",
+                    "RMSE": self._format_percent(row.get("rmse"), 3) or "Not Available",
+                    "MAE": self._format_percent(row.get("mae"), 3) or "Not Available",
+                }
+                for row in sub_periods
+            ]
+            parts.append("<h3>Persistence Across the Out-of-Sample Period</h3>")
+            parts.append(self._df_to_html_table(pd.DataFrame(rows)))
+
+        trading = getattr(result, "trading_simulation", None) or {}
+        if trading:
+            trading_rows = [
+                (
+                    "Strategy total return (long/flat, gross)",
+                    self._format_percent(trading.get("strategy_total_return"), 2),
+                ),
+                (
+                    "Buy and hold total return (same window)",
+                    self._format_percent(trading.get("buy_hold_total_return"), 2),
+                ),
+                (
+                    "Excess total return (gross)",
+                    self._format_percent(trading.get("excess_total_return"), 2),
+                ),
+                (
+                    "Average long position",
+                    self._format_percent(trading.get("average_position"), 1),
+                ),
+            ]
+            trading_data = [
+                {"Metric": label, "Value": value if value is not None else "Not Available"}
+                for label, value in trading_rows
+            ]
+            parts.append("<h3>Gross Signal Check Against Buy and Hold</h3>")
+            parts.append(self._df_to_html_table(pd.DataFrame(trading_data)))
+            parts.append(
+                '<p class="table-note">The long/flat rule holds the asset when the '
+                "forecast is positive and stays in cash otherwise. It ignores "
+                "commissions, slippage, taxes, and financing costs, so positive "
+                "gross results are not proof of a tradable edge.</p>"
+            )
+
+        warnings = getattr(result, "warnings", None) or []
+        if warnings:
+            items = "".join(f"<li>{self._html_text(item)}</li>" for item in warnings)
+            parts.append(f'<h3>Limits</h3><ul class="limits-list">{items}</ul>')
+
+        return "\n".join(parts)
+
+    @staticmethod
+    def _finding_kind(finding: Any) -> str:
+        """Return the interpretation family for a finding."""
+        text = (
+            f"{getattr(finding, 'claim', '')} {getattr(finding, 'test', '')}"
+        ).lower()
+        if "normality" in text or "jarque" in text:
+            return "normality"
+        if "serial correlation" in text or "ljung" in text:
+            return "serial_correlation"
+        return "mean"
+
+    def _interpretation_financial_meaning(self, finding: Any) -> str:
+        """Translate one finding into a financial reading."""
+        kind = self._finding_kind(finding)
+        estimate = getattr(finding, "estimate", None)
+        basis = str(getattr(finding, "basis", "") or "").replace("_", " ")
+        if kind == "normality":
+            metadata = getattr(finding, "metadata", None) or {}
+            kurtosis = metadata.get("excess_kurtosis", estimate)
+            skewness = metadata.get("skewness")
+            parts = []
+            if isinstance(kurtosis, (int, float)):
+                parts.append(f"Excess kurtosis is {float(kurtosis):.3f}")
+            if isinstance(skewness, (int, float)):
+                parts.append(f"skewness is {float(skewness):.3f}")
+            summary = "; ".join(parts) if parts else "The shape of the distribution differs from normal"
+            text = (
+                f"{summary}. Fat tails mean large moves happen more often than a "
+                "normal distribution predicts, and skew means gains and losses are "
+                "asymmetric. Risk models that assume normality can understate tail "
+                "losses; historical VaR, expected shortfall, and stress scenarios are "
+                "better suited to this series."
+            )
+            risk_result = self.risk_result
+            if risk_result is not None:
+                shortfall = getattr(risk_result, "expected_shortfall", None)
+                if shortfall is None:
+                    shortfall = getattr(risk_result, "cvar_cva_value", None)
+                shortfall_text = self._format_percent(shortfall, 2)
+                if shortfall_text is not None:
+                    text += f" Observed expected shortfall (95%) is {shortfall_text} per period."
+            return text
+
+        if kind == "serial_correlation":
+            if not isinstance(estimate, (int, float)) or not math.isfinite(float(estimate)):
+                return "The serial-correlation estimate is not available."
+            rho = float(estimate)
+            if rho > 0:
+                direction = "positive, which points to persistence or momentum"
+            elif rho < 0:
+                direction = "negative, which points to mean reversion"
+            else:
+                direction = "zero"
+            magnitude = abs(rho)
+            if magnitude < 0.05:
+                strength = "very small"
+            elif magnitude < 0.15:
+                strength = "small"
+            elif magnitude < 0.30:
+                strength = "moderate"
+            else:
+                strength = "large"
+            share = min(100.0, rho * rho * 100.0)
+            return (
+                f"Lag-1 autocorrelation of {basis or 'the series'} is {rho:.4f} "
+                f"({direction}). The relation is {strength}: about {share:.1f}% of "
+                "period-to-period variation is linearly tied to the previous period. "
+                "Small values usually do not cover realistic trading costs."
+            )
+
+        if not isinstance(estimate, (int, float)) or not math.isfinite(float(estimate)):
+            return "The mean estimate is not available."
+        if basis == "simple return":
+            per_period = self._format_percent(estimate, 3) or f"{float(estimate):.6g}"
+            lower = getattr(finding, "ci_lower", None)
+            upper = getattr(finding, "ci_upper", None)
+            interval = ""
+            if isinstance(lower, (int, float)) and isinstance(upper, (int, float)):
+                lower_text = self._format_percent(lower, 3) or "n/a"
+                upper_text = self._format_percent(upper, 3) or "n/a"
+                interval = f" The 95% interval runs from {lower_text} to {upper_text} per period."
+            return (
+                f"Mean simple return is {per_period} per period.{interval} "
+                "A positive mean suggests a drift in the sample, but the estimate is "
+                "small relative to return volatility and excludes no risk, costs, or "
+                "the possibility that the drift is zero in future data."
+            )
+        return (
+            f"The mean level is {float(estimate):.6g} for basis '{basis or 'level'}'. "
+            "This is a descriptive statement about the sample, not a return forecast "
+            "and not evidence of profitability."
+        )
+
+    def _interpretation_strength(self, finding: Any) -> str:
+        """Summarize the statistical strength in plain language."""
+        kind = self._finding_kind(finding)
+        estimate = self._format_optional_number(getattr(finding, "estimate", None))
+        q_value = self._format_optional_number(getattr(finding, "q_value", None))
+        lower = getattr(finding, "ci_lower", None)
+        upper = getattr(finding, "ci_upper", None)
+        interval = ""
+        if isinstance(lower, (int, float)) and isinstance(upper, (int, float)):
+            interval = (
+                f"; 95% interval [{self._format_optional_number(lower)}, "
+                f"{self._format_optional_number(upper)}]"
+            )
+        if kind == "normality":
+            return (
+                f"Estimate {estimate}; adjusted q-value {q_value}. Jarque-Bera has no "
+                "interval, so this verdict uses the q-value only (rule: q only)."
+            )
+        return (
+            f"Estimate {estimate}{interval}; adjusted q-value {q_value}. The verdict "
+            "uses both the interval and the q-value (rule: q + 95% interval)."
+        )
+
+    def _finding_matches_predictive(self, finding: Any) -> bool:
+        """Return True when the walk-forward test covers this finding's series."""
+        result = self.predictive_result
+        if result is None or not getattr(result, "n_predictions", 0):
+            return False
+        basis = str(getattr(finding, "basis", "") or "")
+        column = str(getattr(finding, "column", "") or "")
+        predictive_column = str(getattr(result, "column", "") or "")
+        if basis != "simple_return":
+            return False
+        return not predictive_column or column == predictive_column
+
+    def _predictive_scope_note(self, finding: Any) -> str:
+        """Explain that the walk-forward test covers only one return series."""
+        result = self.predictive_result
+        predictive_column = getattr(result, "column", "") if result is not None else ""
+        if predictive_column:
+            return (
+                f"Not tested for this series. The walk-forward check covers "
+                f"{predictive_column} returns only."
+            )
+        return "Not tested for this series. No walk-forward check covers it."
+
+    def _interpretation_persistence(self, finding: Any) -> str:
+        """Describe persistence across the out-of-sample split."""
+        if self._finding_kind(finding) == "normality":
+            return (
+                "Not tested. This is a distribution property, not a directional "
+                "signal; check the shape on later data before relying on tail estimates."
+            )
+        if not self._finding_matches_predictive(finding):
+            return self._predictive_scope_note(finding)
+        result = self.predictive_result
+        if result is None or not getattr(result, "n_predictions", 0):
+            return "Not tested. No walk-forward split is available for this sample."
+        sub_periods = getattr(result, "sub_periods", None) or []
+        parts: list[str] = []
+        for row in sub_periods:
+            hit_rate = self._format_percent(row.get("hit_rate"), 1)
+            if hit_rate is not None:
+                parts.append(f"{row.get('period', 'Period')}: {hit_rate}")
+        if not parts:
+            return "Not tested. The walk-forward split produced no sub-period hit rates."
+        hit_values = [row.get("hit_rate") for row in sub_periods if row.get("hit_rate") is not None]
+        held_all = bool(hit_values) and all(value > 0.5 for value in hit_values)
+        held_any = bool(hit_values) and any(value > 0.5 for value in hit_values)
+        if held_all:
+            tail = "Directional hit rate stayed above 50% in every split."
+        elif held_any:
+            tail = "Directional hit rate did not stay above 50% in every split."
+        else:
+            tail = "Directional hit rate stayed at or below 50% in every split."
+        return f"Walk-forward directional hit rate: {'; '.join(parts)}. {tail}"
+
+    def _interpretation_out_of_sample(self, finding: Any) -> str:
+        """Describe whether the result survived out-of-sample scoring."""
+        if self._finding_kind(finding) == "normality":
+            return (
+                "Not a forecast test. Re-check kurtosis and skewness on later data "
+                "before relying on the tail estimate."
+            )
+        if not self._finding_matches_predictive(finding):
+            return self._predictive_scope_note(finding)
+        result = self.predictive_result
+        if result is None or not getattr(result, "n_predictions", 0):
+            return "Not tested. Walk-forward validation was not available."
+        models = getattr(result, "models", None) or {}
+        candidate = models.get(getattr(result, "model", "Rolling mean return"), {})
+        random_walk = models.get("Random walk (zero forecast)", {})
+        expanding = models.get("Expanding mean return", {})
+        accuracy = candidate.get("directional_accuracy")
+        accuracy_text = self._format_percent(accuracy, 1)
+        parts: list[str] = []
+        if accuracy_text is not None:
+            parts.append(f"Directional accuracy was {accuracy_text} (50% is chance)")
+        candidate_rmse = candidate.get("rmse")
+        rw_rmse = random_walk.get("rmse")
+        exp_rmse = expanding.get("rmse")
+        if candidate_rmse is not None and rw_rmse is not None:
+            comparison = "lower than" if candidate_rmse < rw_rmse else "not lower than"
+            exp_text = f" and {exp_rmse:.6f} for an expanding mean" if exp_rmse is not None else ""
+            parts.append(
+                f"RMSE was {candidate_rmse:.6f}, {comparison} "
+                f"{rw_rmse:.6f} for a random walk{exp_text}"
+            )
+        if not parts:
+            return "Not tested. No out-of-sample metrics were available."
+        return "; ".join(parts) + "."
+
+    def _interpretation_trading(self, finding: Any) -> str:
+        """Describe possible trading meaning without claiming profitability."""
+        result = self.predictive_result
+        if self._finding_kind(finding) == "normality":
+            return (
+                "Indirect: fat tails affect position sizing, stop losses, and margin "
+                "risk more than directional signals. Large losses can cluster."
+            )
+        if not self._finding_matches_predictive(finding):
+            predictive_column = (
+                getattr(self.predictive_result, "column", "")
+                if self.predictive_result is not None
+                else ""
+            )
+            if predictive_column:
+                return (
+                    f"Unknown for this series. The walk-forward check covers "
+                    f"{predictive_column} returns only."
+                )
+            return "Unknown for this series. No walk-forward check covers it."
+        if result is None or not getattr(result, "n_predictions", 0):
+            return "Unknown. There is no out-of-sample test to measure trading value."
+        trading = getattr(result, "trading_simulation", None) or {}
+        strategy = self._format_percent(trading.get("strategy_total_return"), 2)
+        buy_hold = self._format_percent(trading.get("buy_hold_total_return"), 2)
+        excess = self._format_percent(trading.get("excess_total_return"), 2)
+        if strategy is None or buy_hold is None:
+            return "Unknown. No gross signal check was available."
+        excess_value = trading.get("excess_total_return")
+        if isinstance(excess_value, (int, float)) and excess_value > 0:
+            verdict = "beat buy and hold gross of costs"
+        else:
+            verdict = "did not beat buy and hold gross of costs"
+        return (
+            f"A long/flat rule on the forecast sign returned {strategy} gross versus "
+            f"{buy_hold} for buy and hold over the same window (excess {excess}); it "
+            f"{verdict}. Commissions, slippage, and taxes are not included."
+        )
+
+    @staticmethod
+    def _interpretation_evidence_needed(finding: Any) -> str:
+        """List the extra evidence needed before acting on a finding."""
+        kind = ResearchReportGenerator._finding_kind(finding)
+        if kind == "normality":
+            return (
+                "More observations across different market regimes, a comparison of "
+                "tail estimates with historical VaR and expected shortfall, and a "
+                "check that a small departure has practical size."
+            )
+        if kind == "serial_correlation":
+            return (
+                "Confirmation in out-of-sample forecasts, several assets, different "
+                "lags, and a turnover and cost estimate before treating the relation "
+                "as tradable."
+            )
+        basis = str(getattr(finding, "basis", "") or "")
+        if basis != "simple_return":
+            return (
+                "A longer sample and a check that the level is stable across "
+                "sub-periods. This is a descriptive statistic, not a return and "
+                "not a tradable signal."
+            )
+        return (
+            "A longer sample, a check that the drift holds in sub-periods, and "
+            "net-of-cost estimates before treating the mean return as tradable."
+        )
+
+    def _section_research_interpretation(self) -> str:
+        """Translate statistical findings into financial implications."""
+        parts = ["<h2>Research Interpretation</h2>"]
+        findings = getattr(self.statistical_result, "findings", None) or []
+        if not findings:
+            parts.append(
+                "<p><em>Research interpretation was not generated because no "
+                "statistical findings were available for this dataset.</em></p>"
+            )
+            return "\n".join(parts)
+
+        parts.append(
+            '<p class="section-intro">This section turns the statistical findings '
+            "into financial meaning. Each card states the result, how strong it is, "
+            "whether it persisted across the out-of-sample split, whether it survived "
+            "walk-forward scoring, what it could mean for trading, and the evidence "
+            "still needed. Statistical significance does not prove profitability.</p>"
+        )
+
+        priority = {"supported": 0, "weak": 1, "not_supported": 2, "unclear": 3}
+
+        def _q_key(finding: Any) -> float:
+            value = getattr(finding, "q_value", None)
+            if isinstance(value, (int, float)) and math.isfinite(float(value)):
+                return float(value)
+            return 1.0
+
+        ordered = sorted(
+            findings,
+            key=lambda f: (
+                priority.get(self._verdict_key(getattr(f, "verdict", "unclear")), 3),
+                _q_key(f),
+            ),
+        )
+        shown = ordered[:8]
+        for finding in shown:
+            claim = self._html_text(getattr(finding, "claim", ""))
+            badge = self._verdict_badge(getattr(finding, "verdict", "unclear"))
+            cards = [
+                ("What the result says", self._html_text(getattr(finding, "interpretation", "") or "Not Available")),
+                ("Financial meaning", self._html_text(self._interpretation_financial_meaning(finding))),
+                ("Strength of evidence", self._html_text(self._interpretation_strength(finding))),
+                ("Persistence", self._html_text(self._interpretation_persistence(finding))),
+                ("Out-of-sample survival", self._html_text(self._interpretation_out_of_sample(finding))),
+                ("Potential trading significance", self._html_text(self._interpretation_trading(finding))),
+                ("Additional evidence needed", self._html_text(self._interpretation_evidence_needed(finding))),
+            ]
+            grid = "".join(
+                f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in cards
+            )
+            parts.append(
+                '<div class="interp-card">'
+                f'<div class="interp-head"><span class="interp-claim">{claim}</span>'
+                f"{badge}</div>"
+                f'<dl class="interp-grid">{grid}</dl>'
+                "</div>"
+            )
+
+        if len(ordered) > len(shown):
+            parts.append(
+                f'<p class="table-note">Showing {len(shown)} of {len(ordered)} '
+                "findings, ordered by verdict strength and q-value. The full table is "
+                "in Statistical Analysis.</p>"
+            )
+
+        parts.append(
+            '<p class="caveat"><strong>Key limit:</strong> a low q-value and an '
+            "interval that excludes zero show that a pattern is unlikely under the "
+            "tested null. They do not show that a strategy earns money after costs, "
+            "survives regime changes, or generalizes to other assets.</p>"
+        )
         return "\n".join(parts)
 
     def _section_market_microstructure(self) -> str:
@@ -852,59 +2017,172 @@ tr:nth-child(even) {
             import matplotlib
 
             matplotlib.use("Agg")
+            import matplotlib.dates as mdates
             import matplotlib.pyplot as plt
+            from matplotlib.ticker import FuncFormatter, MaxNLocator
         except ImportError:
             parts.append("<p><em>matplotlib not available.</em></p>")
             return "\n".join(parts)
 
-        # Chart 1: Rolling Volatility
-        if "rolling_volatility" in self.df.columns:
-            fig, ax = plt.subplots(figsize=(10, 4))
-            ax.plot(self.df.index, self.df["rolling_volatility"])
-            ax.set_title("Rolling Volatility")
-            ax.set_ylabel("Volatility")
-            ax.grid(True, alpha=0.3)
-            img_str = self._fig_to_base64(fig)
+        df = self.df
+        x_values: Any = df.index
+        x_is_date = False
+        for candidate in ("date", "timestamp", "datetime", "system_time", "time"):
+            if candidate not in df.columns:
+                continue
+            try:
+                parsed = pd.to_datetime(df[candidate], errors="coerce")
+            except Exception:
+                logger.debug("Could not parse date column %s", candidate, exc_info=True)
+                parsed = None
+            if parsed is not None and parsed.notna().any():
+                x_values = parsed
+                x_is_date = True
+                break
+
+        palette = {"primary": "#0e5a6b", "secondary": "#7a5aa6", "accent": "#a86a2c"}
+
+        def style_axis(ax, title: str, ylabel: str) -> None:
+            ax.set_title(
+                title,
+                loc="left",
+                fontsize=12.5,
+                fontweight="bold",
+                color="#0d1f29",
+                pad=10,
+            )
+            ax.set_ylabel(ylabel, fontsize=9.5, color="#667784")
+            ax.tick_params(colors="#667784", labelsize=8.5)
+            for spine in ("top", "right"):
+                ax.spines[spine].set_visible(False)
+            for spine in ("left", "bottom"):
+                ax.spines[spine].set_color("#c3ced6")
+            ax.grid(axis="y", color="#dde4e9", linewidth=0.8)
+            ax.set_axisbelow(True)
+            if x_is_date:
+                locator = mdates.AutoDateLocator(minticks=3, maxticks=6)
+                ax.xaxis.set_major_locator(locator)
+                ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
+            else:
+                ax.xaxis.set_major_locator(MaxNLocator(nbins=6))
+
+        def finish(fig) -> str:
+            fig.tight_layout()
+            image = self._fig_to_base64(fig)
             plt.close(fig)
-            parts.append(
-                f"<div class='chart-container'>"
-                f"<h3>Rolling Volatility</h3>"
-                f"<img src='data:image/png;base64,{img_str}' alt='Rolling Volatility chart' />"
-                f"</div>"
+            return image
+
+        def numeric(column: str) -> pd.Series:
+            return as_series(pd.to_numeric(as_series(df[column]), errors="coerce"))
+
+        def simple_returns(series: pd.Series) -> pd.Series:
+            try:
+                return series.pct_change(fill_method=None)
+            except TypeError:
+                return series.pct_change()
+
+        cards: list[str] = []
+        price_col = self._price_column(df)
+
+        if price_col is not None:
+            series = numeric(price_col)
+            if series.notna().any():
+                fig, ax = plt.subplots(figsize=(10, 3.4))
+                ax.plot(x_values, series, color=palette["primary"], linewidth=1.6)
+                style_axis(ax, f"{price_col.replace('_', ' ').title()} over time", "Price")
+                cards.append(
+                    self._figure_html(
+                        finish(fig),
+                        f"{price_col} over time line chart",
+                        f"{price_col.replace('_', ' ').title()}",
+                        "Price-like series across the sample period.",
+                        wide=True,
+                    )
+                )
+
+        vol_series: pd.Series | None = None
+        if "rolling_volatility" in df.columns:
+            vol_series = numeric("rolling_volatility")
+        elif price_col is not None:
+            vol_series = simple_returns(numeric(price_col)).rolling(20).std()
+        if vol_series is not None and vol_series.notna().any():
+            fig, ax = plt.subplots(figsize=(5.6, 2.9))
+            ax.plot(x_values, vol_series, color=palette["secondary"], linewidth=1.4)
+            style_axis(ax, "Rolling volatility (20 periods)", "Std. dev. of returns")
+            cards.append(
+                self._figure_html(
+                    finish(fig),
+                    "Rolling volatility line chart",
+                    "Rolling volatility",
+                    "20-period standard deviation of simple returns.",
+                )
             )
 
-        # Chart 2: Liquidity Score
-        if "liquidity_score" in self.df.columns:
-            fig, ax = plt.subplots(figsize=(10, 4))
-            ax.plot(self.df.index, self.df["liquidity_score"])
-            ax.set_title("Liquidity Score")
-            ax.set_ylabel("Score (0-100)")
-            ax.grid(True, alpha=0.3)
-            img_str = self._fig_to_base64(fig)
-            plt.close(fig)
-            parts.append(
-                f"<div class='chart-container'>"
-                f"<h3>Liquidity Score</h3>"
-                f"<img src='data:image/png;base64,{img_str}' alt='Liquidity Score chart' />"
-                f"</div>"
+        if "volume" in df.columns:
+            series = numeric("volume")
+            if series.notna().any():
+                fig, ax = plt.subplots(figsize=(5.6, 2.9))
+                ax.bar(
+                    x_values,
+                    series,
+                    color="#9db9c2",
+                    width=1.4 if x_is_date else 0.8,
+                )
+                style_axis(ax, "Volume", "Units")
+                ax.yaxis.set_major_formatter(
+                    FuncFormatter(lambda value, _pos: f"{value:,.0f}")
+                )
+                cards.append(
+                    self._figure_html(
+                        finish(fig),
+                        "Volume bar chart",
+                        "Volume",
+                        "Traded volume across the sample period.",
+                    )
+                )
+
+        for column, title, caption, color in (
+            (
+                "liquidity_score",
+                "Liquidity score",
+                "Composite liquidity score across the sample period.",
+                palette["accent"],
+            ),
+            (
+                "spread",
+                "Bid-ask spread",
+                "Quoted spread across the sample period.",
+                palette["primary"],
+            ),
+        ):
+            if column not in df.columns or column == price_col:
+                continue
+            series = numeric(column)
+            if not series.notna().any():
+                continue
+            fig, ax = plt.subplots(figsize=(5.6, 2.9))
+            ax.plot(x_values, series, color=color, linewidth=1.4)
+            style_axis(
+                ax,
+                title,
+                "Score" if column == "liquidity_score" else "Spread",
+            )
+            cards.append(
+                self._figure_html(
+                    finish(fig),
+                    f"{title} line chart",
+                    title,
+                    caption,
+                )
             )
 
-        # Chart 3: Spread
-        if "spread" in self.df.columns:
-            fig, ax = plt.subplots(figsize=(10, 4))
-            ax.plot(self.df.index, self.df["spread"])
-            ax.set_title("Spread")
-            ax.set_ylabel("Spread")
-            ax.grid(True, alpha=0.3)
-            img_str = self._fig_to_base64(fig)
-            plt.close(fig)
+        if not cards:
             parts.append(
-                f"<div class='chart-container'>"
-                f"<h3>Spread</h3>"
-                f"<img src='data:image/png;base64,{img_str}' alt='Spread chart' />"
-                f"</div>"
+                "<p><em>No numeric columns suitable for charts were found in this dataset.</em></p>"
             )
+            return "\n".join(parts)
 
+        parts.append('<div class="chart-grid">' + "".join(cards) + "</div>")
         return "\n".join(parts)
 
     def _section_time_series_analysis(self) -> str:
@@ -1067,6 +2345,28 @@ tr:nth-child(even) {
 
         return "\n".join(parts)
 
+    def _section_method(self) -> str:
+        """Generate the method and limits section."""
+        return (
+            "<h2>Method and Limits</h2>"
+            '<div class="method-notes">'
+            "<div><h3>Evidence rule</h3><p>Rules depend on the test. Mean and "
+            "serial-correlation findings are supported when the Benjamini-Hochberg "
+            "adjusted q-value is below 0.05 and the 95% interval excludes zero. "
+            "Normality (Jarque-Bera) findings have no interval, so they are "
+            "supported when q is below 0.05. A finding is weak when one of two "
+            "conditions holds, and not supported when no condition holds.</p></div>"
+            "<div><h3>Uncertainty and multiple tests</h3><p>Intervals use a block "
+            "bootstrap over time, so they keep some of the dependence in the data. "
+            "The Benjamini-Hochberg step limits false positives across the tested "
+            "columns in each test family.</p></div>"
+            "<div><h3>Scope</h3><p>The report describes the supplied local CSV "
+            "sample only. It does not forecast future prices and it is not "
+            "investment advice. Check the row count and date range before you "
+            "compare results across datasets.</p></div>"
+            "</div>"
+        )
+
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
@@ -1081,14 +2381,14 @@ tr:nth-child(even) {
         """
         logger.info("Generating research report...")
 
-        sections = [
+        raw_sections: list[str] = [
             self._section_executive_summary(),
-            self._section_dataset_metadata(),
-            self._section_mathematical_summary(),
             self._section_statistical_analysis(),
+            self._section_predictive_validation(),
+            self._section_research_interpretation(),
+            self._section_charts(),
             self._section_risk_analysis(),
             self._section_probability_analysis(),
-            self._section_market_microstructure(),
         ]
 
         has_deep_research = bool(
@@ -1099,7 +2399,7 @@ tr:nth-child(even) {
             or self.backtest_result is not None
         )
         if has_deep_research:
-            sections.extend(
+            raw_sections.extend(
                 [
                     self._section_research_signals(),
                     self._section_quantlab_score(),
@@ -1109,10 +2409,51 @@ tr:nth-child(even) {
                 ]
             )
 
-        sections.append(self._section_charts())
+        raw_sections.extend(
+            [
+                self._section_market_microstructure(),
+                self._section_dataset_metadata(),
+                self._section_mathematical_summary(),
+                self._section_method(),
+            ]
+        )
+
+        sections: list[str] = []
+        toc_items: list[str] = []
+        for index, raw in enumerate(raw_sections, start=1):
+            match = re.search(r"<h2[^>]*>(.*?)</h2>", raw, flags=re.DOTALL)
+            if match:
+                label = re.sub(r"<[^>]+>", "", match.group(1)).strip() or f"Section {index}"
+                raw = (
+                    raw[: match.start()]
+                    + f'<h2 id="section-{index}">{match.group(1)}</h2>'
+                    + raw[match.end() :]
+                )
+            else:
+                label = f"Section {index}"
+            sections.append(f'<section class="report-section">{raw}</section>')
+            toc_items.append(
+                f'<li><a href="#section-{index}">{self._html_text(label)}</a></li>'
+            )
 
         timestamp = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        findings_count = len(getattr(self.statistical_result, "findings", None) or [])
         title = self._html_text(self.title)
+
+        meta_items = [
+            f"Generated on <strong>{self._html_text(timestamp)}</strong>",
+            f"Evidence findings: <strong>{findings_count}</strong>",
+        ]
+        if self.dataset_metadata and isinstance(self.dataset_metadata, dict):
+            for key, label in (("dataset_name", "Dataset"), ("dataset_type", "Type")):
+                value = self.dataset_metadata.get(key)
+                if value is not None and not self._is_missing_report_value(value):
+                    meta_items.append(
+                        f"{label}: <strong>{self._html_text(self._format_report_value(value))}</strong>"
+                    )
+
+        meta_html = "".join(f"<span>{item}</span>" for item in meta_items)
+        toc_html = "".join(toc_items)
 
         html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -1123,14 +2464,34 @@ tr:nth-child(even) {
     <link rel="stylesheet" href="report.css">
 </head>
 <body>
-    <div class="container">
-        <h1>{title}</h1>
-        <p><em>Generated on {timestamp}</em></p>
-        {"".join(sections)}
-        <div class="footer">
-            <p>QuantLab Research Report — Generated by ResearchReportGenerator</p>
+    <header class="masthead">
+        <div class="masthead-inner">
+            <div class="brandline">
+                <span class="brand-mark">QuantLab</span>
+                <span class="brand-note">Research note</span>
+            </div>
+            <h1>{title}</h1>
+            <p class="masthead-meta">{meta_html}</p>
         </div>
+    </header>
+    <div class="container layout">
+        <aside class="sidebar">
+            <nav class="toc" aria-label="Report contents">
+                <p class="toc-title">Contents</p>
+                <ol>{toc_html}</ol>
+            </nav>
+        </aside>
+        <main class="sheet">
+            {self._kpi_band()}
+            {"".join(sections)}
+        </main>
     </div>
+    <footer class="footer">
+        <div class="footer-inner">
+            <span>QuantLab Research Report</span>
+            <span>Generated by ResearchReportGenerator. Not investment advice.</span>
+        </div>
+    </footer>
 </body>
 </html>"""
 

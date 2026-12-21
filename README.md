@@ -1,101 +1,117 @@
-# QuantLab Memo
+# QuantLab
 
-### Local quantitative risk & decision-pack engine for portfolio professionals
+### Local, evidence-first market data analysis
 
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-ship%20hardened-brightgreen.svg)](#)
-[![Safety](https://img.shields.io/badge/trading-paper%20first-orange.svg)](#)
+**Not investment advice.** See [DISCLAIMER.md](DISCLAIMER.md).
 
-**Not investment advice.** Paper trading is the default. See [DISCLAIMER.md](DISCLAIMER.md).
+QuantLab reads a local CSV file, checks which analyses the data supports, and
+writes a report, charts, metrics, and evidence findings. It runs on your
+machine and does not need a server or database.
 
----
-
-## Why this exists
-
-Family offices, boutique asset managers, and RIAs still assemble investment-committee memos from spreadsheets. QuantLab Memo turns portfolio data into **risk-checked, assumption-logged, client-ready packs** — on your machine, with a full audit trail.
+**Repository:** https://github.com/jordanp20000/quantlab-engine
 
 | Capability | What you get |
 |------------|----------------|
-| **Memo engine** | IC / family-office / RIA templates → HTML + PDF |
-| **Risk stack** | Drawdown, vol, Sharpe/Sortino/Calmar, VaR/CVaR |
-| **Audit trail** | Run manifests, experiment journal, certificates |
-| **Pre-trade gates** | Concentration & profile limits before size changes |
-| **Paper OMS** | Local broker sim with kill switch, limits, recovery |
-| **Research tier** | Optimization, Monte Carlo, attribution, walk-forward |
+| **Evidence findings** | Estimates, 95% bootstrap intervals, p-values, Benjamini-Hochberg q-values, and test-specific verdicts |
+| **Statistical analysis** | Summary stats, rolling z-scores, EWMA, volatility, correlation, skewness, kurtosis, entropy |
+| **Predictive validation** | Walk-forward out-of-sample forecast errors, benchmarks, rolling accuracy, signal stability |
+| **Risk and probability** | Drawdown, recovery time, rolling drawdown, expected shortfall, downside deviation, Sharpe/Sortino/Calmar, VaR/CVaR, stress scenarios, Monte Carlo simulation, correlation and covariance |
+| **Research interpretation** | Financial meaning, strength, persistence, out-of-sample survival, and evidence still needed for each finding |
+| **Overfitting checks** | Probabilistic and deflated Sharpe ratios, PBO, White Reality Check, Hansen SPA |
+| **Research tools** | Portfolio optimization, Monte Carlo/bootstrap simulations, stress scenarios |
+| **Reports** | Offline HTML report, charts, metrics CSV, and JSON artifacts |
 
 ---
 
 ## Quick start
 
+Requirements: Python 3.10+.
+
 ```bash
 git clone https://github.com/jordanp20000/quantlab-engine.git
 cd quantlab-engine
-python -m venv .venv && source .venv/bin/activate
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
-
-PYTHONPATH=src python -m app memo \
-  --template investment_committee \
-  --household "Sample Family" \
-  --profile balanced
 ```
 
-Open `quantlab_output/memo/memo.html`.
+Check the installation:
 
 ```bash
-PYTHONPATH=src python -m app import-holdings examples/sample_holdings.csv
-PYTHONPATH=src python -m app demo
+quantlab-app status
 ```
+
+Analyze a CSV file:
+
+```bash
+quantlab-app --csv path/to/data.csv --dataset-name mydata
+```
+
+Or use the upload workflow, which prints an inspection report first:
+
+```bash
+quantlab-app upload path/to/data.csv --dataset-name mydata
+```
+
+Open the HTML report in your browser when a run finishes:
+
+```bash
+quantlab-app --csv path/to/data.csv --dataset-name mydata --open
+```
+
+Run the repeatable demo on synthetic sample data:
+
+```bash
+quantlab-app demo
+```
+
+You can also run it from a source checkout:
+
+```bash
+python examples/run_demo.py
+```
+
+Without installing the package, use `PYTHONPATH=src python -m app` in place of
+`quantlab-app`.
 
 ---
 
-## Architecture
+## What a run checks
 
-```
-CSV / holdings ──► scorecard ──► RiskEngine ──► scenarios
-                         │
-                         ▼
-              Memo templates + risk profiles
-                         │
-                         ▼
-         HTML/PDF pack + manifest + journal
-                         │
-         optional paper OMS (pre-trade checks)
-```
+The statistical engine tests each numeric column with three finding families:
 
-**Design principles:** local-first · paper-first · reproducible · product-shaped (Memo commercial surface; Research advanced)
+- **Mean return** — is the average return different from zero?
+- **Serial correlation** — do returns depend on the previous return?
+- **Normality (Jarque-Bera)** — do returns look normally distributed?
 
----
+Each finding gets an estimate, a 95% bootstrap interval where it applies, a raw
+p-value, a Benjamini-Hochberg q-value, and one verdict. The verdict rule
+depends on the test:
 
-## Project layout
+| Rule | Tests | Supported when |
+|------|-------|----------------|
+| `two_condition` | Mean, serial correlation | q < 0.05 **and** the 95% interval excludes zero |
+| `q_only` | Jarque-Bera | q < 0.05 (no interval exists for this test) |
 
-```
-src/
-  app.py                 # CLI (memo, risk, demo, broker, …)
-  quantlab/
-    memo/                # Decision-pack pipeline & templates
-    product/             # Tiers + offline license keys
-    importers/           # Custodian CSV holdings
-    execution/           # Paper OMS, Alpaca/IBKR adapters, recovery
-    risk_ext/            # Pre-trade, regime risk, dashboards
-    ops/                 # Journal, reconcile, secrets
-  core/                  # Portfolio, scorecard, manifests
-  math_engine/           # Risk, optimization, hypothesis tests
-  research/              # Attribution, signals, PDF export
-tests/                   # Unit + ship-readiness + integration
-examples/                # Demo pipeline + sample holdings
-docs/                    # Validation pack, install matrix
-```
+A finding is **Weak** when only one condition of `two_condition` holds, and
+**Not supported** otherwise. Findings that are weak or not supported say so in
+the report.
 
 ---
 
-## Skill signals (for reviewers)
+## Outputs
 
-- **Quantitative finance** — risk metrics with oracle tests, optimization, scenarios
-- **Product engineering** — CLI product surface, templates, licensing, disclaimers
-- **Safety & systems** — kill switches, order limits, broker recovery, reconciliation
-- **Software quality** — pytest suites, reproducibility, CI matrix
-- **Domain packaging** — FO/RIA workflow, not a notebook dump
+A CSV run writes to `quantlab_output/` by default:
+
+- `<dataset>_metrics.csv`
+- `<dataset>_report.html`
+- `report.css`
+- `plots/`
+- `<dataset>_findings.json` — evidence findings with intervals, rules, and verdicts
+- `<dataset>_predictive.json` — walk-forward predictive validation results
+
+The console prints an evidence summary with verdict counts. The HTML report is
+a single offline page that links to the shared `report.css` file.
 
 ---
 
@@ -103,41 +119,58 @@ docs/                    # Validation pack, install matrix
 
 | Command | Role |
 |---------|------|
-| `memo` | **Primary** — client/IC decision pack |
-| `import-holdings` | Normalize custodian CSVs |
-| `pretrade` | Weight / limit gate |
-| `risk` / `scorecard` / `scenarios` | Analytics |
-| `demo` | Full offline pipeline |
-| `paper` / `broker` | Paper OMS |
-| `license` | Trial / commercial key |
-| `doctor` | Environment health |
+| `status` | Check package, dependencies, and output directory |
+| `quickstart` | Show common commands |
+| `demo` | Run the repeatable demo on synthetic sample data |
+| `--csv <file>` | Main analysis workflow |
+| `upload <file>` | Validate and inspect a CSV, then run the main workflow |
+| `evidence <file>` | Print evidence findings and write `<dataset>_evidence.json` |
+| `overfit <file>` | Overfitting and data-snooping checks |
+| `optimize <file>` | Mean-variance, minimum-variance, or Sharpe optimization |
+| `simulate <file>` | Monte Carlo, bootstrap, or historical simulation |
+| `stress <file>` | Named additive stress scenarios |
 
-Advanced: `optimize`, `simulate`, `journal`, `report`.
+Use `--full-mode` with `--csv` or `upload` to add signals, scoring,
+recommendations, anomaly detection, time-series analysis, and a backtest.
+
+See [USER_GUIDE.md](USER_GUIDE.md) for all options and examples.
 
 ---
 
-## Safety model
+## Project layout
 
-Live capital is blocked unless **both**:
-1. `QUANTLAB_ALLOW_LIVE=1`
-2. `confirm_live=True` / `--confirm-live`
+```
+src/
+  app.py                 # CLI entry point
+  core/                  # Inspection, classification, planning, pipeline
+  math_engine/           # Statistical engine, evidence findings, risk, overfitting
+  research/              # Signals, scoring, recommendations, predictive validation, risk analytics, HTML report
+  quantlab/              # SDK, simulation, product modules
+  metrics.py             # Derived market metrics
+  upload.py              # CSV upload validation
+tests/                   # Unit and integration tests
+examples/                # Repeatable demo script and samples
+docs/                    # Design specs, plans, and reference docs
+```
 
-Default endpoints are **paper** (Alpaca paper URL, IBKR port 7497).
+---
+
+## Tests
+
+```bash
+python -m pytest -q
+```
 
 ---
 
 ## Docs
 
-- [PRODUCT.md](PRODUCT.md) · [PRICING.md](PRICING.md) · [DISCLAIMER.md](DISCLAIMER.md)
-- [SHIP_CHECKLIST.md](SHIP_CHECKLIST.md) · [docs/validation/RISK_FORMULA_VALIDATION.md](docs/validation/RISK_FORMULA_VALIDATION.md)
-
----
+- [USER_GUIDE.md](USER_GUIDE.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [DISCLAIMER.md](DISCLAIMER.md)
+- [docs/superpowers/specs/2026-12-20-statistical-evidence-engine-design.md](docs/superpowers/specs/2026-12-20-statistical-evidence-engine-design.md)
 
 ## Author
 
 **Jordan Powell** — Economics + Data Science, Morehouse College.
-
-Portfolio project: quantitative tooling with a clear commercial workflow.
 
 ## License
 

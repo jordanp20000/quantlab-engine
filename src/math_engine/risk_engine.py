@@ -87,6 +87,14 @@ class RiskResult:
     current_drawdown_duration: float = float("nan")
     completed_drawdown_durations: list = field(default_factory=list)
     cvar_cva_value: float = float("nan")
+    expected_shortfall: float = float("nan")
+    downside_deviation: float = float("nan")
+    max_recovery_time: float = float("nan")
+    average_recovery_time: float = float("nan")
+    longest_recovery_time: float = float("nan")
+    worst_rolling_drawdown: float = float("nan")
+    rolling_drawdown_window: int = 20
+    rolling_drawdown_series: pd.Series = field(default_factory=lambda: pd.Series(dtype=float))
     ewma_volatility: float = float("nan")
     notes: list[str] = field(default_factory=list)
     assumptions: list[str] = field(default_factory=list)
@@ -330,15 +338,83 @@ class RiskEngine:
             max_drawdown_duration = max(durations) if durations else 0.0
             completed_drawdown_durations = durations
 
+        # --- Downside deviation (annualized) ---------------------------
+        downside_deviation = float(downside_deviation * np.sqrt(self.periods_per_year))
+
+        # --- Recovery times ---------------------------------------------
+        # Recovery time is the number of periods from the trough of a
+        # drawdown episode to the point where the cumulative value returns
+        # to the previous peak.
+        cumulative_values = cumulative.to_numpy(dtype=float)
+        recovery_times: list[float] = []
+        peak_level = 1.0
+        in_episode = False
+        episode_peak = 1.0
+        trough_idx = -1
+        trough_value = float("inf")
+        for idx, value in enumerate(cumulative_values):
+            if not in_episode:
+                if value >= peak_level:
+                    peak_level = float(value)
+                else:
+                    in_episode = True
+                    episode_peak = peak_level
+                    trough_idx = idx
+                    trough_value = float(value)
+            else:
+                if value < trough_value:
+                    trough_value = float(value)
+                    trough_idx = idx
+                if value >= episode_peak:
+                    recovery_times.append(float(idx - trough_idx))
+                    in_episode = False
+                    peak_level = float(value)
+
+        if len(drawdown_series) > 0:
+            trough_position = int(np.argmin(drawdown_series.to_numpy(dtype=float)))
+            running_max_values = running_max.to_numpy(dtype=float)
+            recovery_position = None
+            if trough_position < len(cumulative_values) - 1:
+                target = running_max_values[trough_position]
+                for idx in range(trough_position + 1, len(cumulative_values)):
+                    if cumulative_values[idx] >= target:
+                        recovery_position = idx
+                        break
+            if recovery_position is not None:
+                max_recovery_time = float(recovery_position - trough_position)
+            else:
+                max_recovery_time = float("nan")
+        else:
+            max_recovery_time = float("nan")
+        average_recovery_time = (
+            float(np.mean(recovery_times)) if recovery_times else float("nan")
+        )
+        longest_recovery_time = (
+            float(max(recovery_times)) if recovery_times else float("nan")
+        )
+
+        # --- Rolling drawdown -------------------------------------------
+        rolling_drawdown_window = max(2, min(20, len(self.returns))) if len(self.returns) else 20
+        if len(self.returns) > 0:
+            rolling_drawdown_series = drawdown_series.rolling(
+                window=rolling_drawdown_window, min_periods=1
+            ).min()
+            worst_rolling_drawdown = float(rolling_drawdown_series.min())
+        else:
+            rolling_drawdown_series = pd.Series(dtype=float)
+            worst_rolling_drawdown = float("nan")
+
         # --- CVaR / Expected Shortfall -----------------------------------------
         # Historical CVaR at 95% confidence level (default)
         confidence_level = 0.95
         if len(self.returns) > 0:
-            sorted_returns = np.sort(np.asarray(self.returns.values)).astype(float)
-            tail_size = max(1, int((1 - confidence_level) * len(sorted_returns)))
-            cvar_value = float(np.mean(sorted_returns[:tail_size]))
+            returns_array = np.asarray(self.returns.values, dtype=float)
+            var_threshold = float(np.quantile(returns_array, 1.0 - confidence_level))
+            tail = returns_array[returns_array <= var_threshold]
+            cvar_value = float(np.mean(tail)) if tail.size else var_threshold
         else:
             cvar_value = float("nan")
+        expected_shortfall = cvar_value
 
         # --- EWMA Volatility -------------------------------------------------
         # Exponentially weighted moving average volatility
@@ -452,11 +528,28 @@ class RiskEngine:
             current_drawdown_duration=current_drawdown_duration,
             completed_drawdown_durations=completed_drawdown_durations,
             cvar_cva_value=cvar_value,
+            expected_shortfall=expected_shortfall,
+            downside_deviation=downside_deviation,
+            max_recovery_time=max_recovery_time,
+            average_recovery_time=average_recovery_time,
+            longest_recovery_time=longest_recovery_time,
+            worst_rolling_drawdown=worst_rolling_drawdown,
+            rolling_drawdown_window=rolling_drawdown_window,
+            rolling_drawdown_series=rolling_drawdown_series,
             ewma_volatility=ewma_vol,
             notes=notes_list,
             assumptions=assumptions_list,
             warnings=warnings_list,
-            metadata={},
+            metadata={
+                "expected_shortfall": expected_shortfall,
+                "downside_deviation": downside_deviation,
+                "max_recovery_time": max_recovery_time,
+                "average_recovery_time": average_recovery_time,
+                "longest_recovery_time": longest_recovery_time,
+                "recovery_times": recovery_times,
+                "worst_rolling_drawdown": worst_rolling_drawdown,
+                "rolling_drawdown_window": rolling_drawdown_window,
+            },
             position_series=position_series,
             cash_series=cash_series,
         )

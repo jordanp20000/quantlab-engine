@@ -1,5 +1,7 @@
-"""Custodian / broker CSV importers for adviser workflows."""
+"""Custodian / broker CSV importers for adviser workflows.
 
-from .custodian import import_holdings_csv, detect_custodian_format
+No importer backends are shipped in this release. The package is kept as a
+placeholder so imports stay valid.
+"""
 
-__all__ = ["import_holdings_csv", "detect_custodian_format"]
+__all__: list[str] = []

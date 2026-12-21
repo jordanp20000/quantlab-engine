@@ -10,9 +10,9 @@ import sys
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from pandas_utils import as_series
-import pytest
 
 # Ensure src is on the path (mirrors conftest.py behavior)
 SRC_DIR = os.path.join(os.path.dirname(__file__), "..", "src")
@@ -497,6 +497,23 @@ class TestRunFromPlan:
         engine = StatisticalEngine(df_no_numeric, window=10)
         result = engine.run_from_plan(plan)
         assert "No numeric columns found for analysis." in result.notes
+
+    def test_analyses_run_records_full_run(self, df_numeric: pd.DataFrame) -> None:
+        """run() should record every computed analysis name."""
+        result = StatisticalEngine(df_numeric, window=10).run()
+        assert "summary" in result.analyses_run
+        assert "evidence" in result.analyses_run
+        assert "correlation_matrix" in result.analyses_run
+
+    def test_analyses_run_reflects_plan_subset(
+        self, df_order_book: pd.DataFrame
+    ) -> None:
+        """run_from_plan() should record only the analyses it computed."""
+        plan = AnalysisPlanner(df_order_book).plan()
+        result = StatisticalEngine(df_order_book, window=10).run_from_plan(plan)
+        assert "summary" in result.analyses_run
+        assert "evidence" in result.analyses_run
+        assert "correlation_matrix" not in result.analyses_run
 
 
 # ---------------------------------------------------------------------------

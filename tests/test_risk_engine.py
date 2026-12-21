@@ -389,3 +389,54 @@ class TestEdgeCases:
         engine = RiskEngine(positive)
         result = engine.run_all()
         assert result.sortino_ratio > 0
+
+
+# ---------------------------------------------------------------------------
+# Extended risk metrics
+# ---------------------------------------------------------------------------
+
+
+class TestExtendedRiskMetrics:
+    """Tests for expected shortfall, downside deviation, recovery, rolling drawdown."""
+
+    def test_extended_fields_and_metadata(self, normal_returns: pd.Series) -> None:
+        result = RiskEngine(normal_returns).run_all()
+        assert result.expected_shortfall == pytest.approx(result.cvar_cva_value)
+        assert result.downside_deviation >= 0
+        assert result.rolling_drawdown_window == 20
+        assert len(result.rolling_drawdown_series) == len(normal_returns)
+        assert result.worst_rolling_drawdown <= 0
+        assert result.worst_rolling_drawdown == pytest.approx(
+            result.rolling_drawdown_series.min()
+        )
+        for key in (
+            "expected_shortfall",
+            "downside_deviation",
+            "max_recovery_time",
+            "average_recovery_time",
+            "longest_recovery_time",
+            "recovery_times",
+            "worst_rolling_drawdown",
+            "rolling_drawdown_window",
+        ):
+            assert key in result.metadata
+
+    def test_downside_deviation_matches_manual(self) -> None:
+        returns = pd.Series([-0.10, -0.10, 0.25, 0.0])
+        result = RiskEngine(returns).run_all()
+        expected = float(np.sqrt((0.10**2 + 0.10**2) / 2) * np.sqrt(252))
+        assert result.downside_deviation == pytest.approx(expected)
+
+    def test_recovery_time_for_known_episode(self) -> None:
+        returns = pd.Series([-0.10, -0.10, 0.25, 0.0])
+        result = RiskEngine(returns).run_all()
+        assert result.max_recovery_time == pytest.approx(1.0)
+        assert result.longest_recovery_time == pytest.approx(1.0)
+        assert result.average_recovery_time == pytest.approx(1.0)
+
+    def test_unrecovered_drawdown_has_no_recovery_time(self) -> None:
+        returns = pd.Series([0.0, -0.05, -0.05])
+        result = RiskEngine(returns).run_all()
+        assert np.isnan(result.max_recovery_time)
+        assert np.isnan(result.longest_recovery_time)
+        assert np.isnan(result.average_recovery_time)

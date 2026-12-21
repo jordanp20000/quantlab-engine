@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "quantlab"
 version = "0.6.0"
-description = "QuantLab Memo — local IC/client decision packs with risk, audit trail, and paper-first validation"
+description = "QuantLab — local, evidence-first market data analysis with risk analytics, predictive validation, and offline HTML reports"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Jordan Powell" }]
-keywords = ["quant", "portfolio", "risk", "family-office", "memo"]
+keywords = ["quant", "market-data", "risk", "statistics", "backtesting", "research"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Financial and Insurance Industry",
@@ -23,6 +23,8 @@ dependencies = [
   "numpy>=1.24",
   "matplotlib>=3.7",
   "scipy>=1.10",
+  "scikit-learn>=1.2.0",
+  "pandera[pandas]>=0.24.0",
 ]
 
 [project.optional-dependencies]
@@ -39,6 +41,19 @@ quantlab-app = "app:main"
 [project.urls]
 Homepage = "https://github.com/jordanp20000/quantlab-engine"
 Repository = "https://github.com/jordanp20000/quantlab-engine"
+
+[tool.setuptools]
+py-modules = [
+  "app",
+  "clean_data",
+  "execution",
+  "load_data",
+  "main",
+  "metrics",
+  "pandas_utils",
+  "upload",
+  "visualizations",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

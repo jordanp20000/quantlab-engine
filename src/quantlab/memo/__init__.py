@@ -1,12 +1,8 @@
-"""QuantLab Memo — commercial client/IC pack generator."""
+"""QuantLab Memo — memo templates for client and investment committee packs."""
 
 from .templates import MEMO_TEMPLATES, list_templates
-from .pipeline import MemoRequest, MemoResult, run_memo_pipeline
 
 __all__ = [
     "MEMO_TEMPLATES",
     "list_templates",
-    "MemoRequest",
-    "MemoResult",
-    "run_memo_pipeline",
 ]

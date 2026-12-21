@@ -71,22 +71,24 @@ class BacktestEngine:
         # Position: we simply hold the signal value as the number of units
         position_series: pd.Series = signals_aligned.copy()
 
-        # Cash evolution:
-        #   cash_{t} = cash_{t-1} * (1 + r_t) - signal_t * r_t * cash_{t-1}
-        # Simplified: just track cash after applying the return and adjusting
-        # for the position taken at the start of the period.
+        # Cash evolution: cash_series records the balance at the start of each
+        # period.  The first value is therefore the initial cash.  Each later
+        # value applies the previous period's signal to the previous return.
         cash: float = self.initial_cash
         cash_list: list[float] = []
         position_list: list[float] = []
 
-        for ret, sig in zip(returns_aligned, signals_aligned, strict=False):
-            # Update cash based on the position taken for the period:
-            #   sig = +1 (long)   -> cash grows by ret
-            #   sig =  0 (flat)   -> cash is unchanged
-            #   sig = -1 (short)  -> cash declines by ret
-            cash = cash * (1.0 + sig * ret)
+        if not returns_aligned.empty:
             cash_list.append(cash)
-            position_list.append(sig)
+            for ret, sig in zip(
+                returns_aligned.iloc[:-1],
+                signals_aligned.iloc[:-1],
+                strict=False,
+            ):
+                cash = cash * (1.0 + sig * ret)
+                cash_list.append(cash)
+
+        position_list = signals_aligned.tolist()
 
         cash_series: pd.Series = pd.Series(cash_list, index=returns_aligned.index)
         position_series: pd.Series = pd.Series(

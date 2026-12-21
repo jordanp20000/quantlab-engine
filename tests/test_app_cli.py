@@ -117,10 +117,16 @@ def test_export_outputs_creates_report_css(tmp_path: Path) -> None:
 
     report_html = output_dir / "css_export_test_report.html"
     report_css = output_dir / "report.css"
+    predictive_json = output_dir / "css_export_test_predictive.json"
     assert report_html.exists()
     assert report_css.exists()
+    assert predictive_json.exists()
     assert ".container" in report_css.read_text(encoding="utf-8")
     assert 'rel="stylesheet" href="report.css"' in report_html.read_text(encoding="utf-8")
+    payload = __import__("json").loads(predictive_json.read_text(encoding="utf-8"))
+    assert "models" in payload["predictive_validation"]
+    assert "Predictive Validation" in report_html.read_text(encoding="utf-8")
+    assert "Research Interpretation" in report_html.read_text(encoding="utf-8")
 
 
 def test_status_command_reports_installed_package_checks(
@@ -193,6 +199,7 @@ def test_status_returns_failure_when_dependency_is_missing(
         ["optimize", "prices.csv"],
         ["simulate", "prices.csv", "--weights", "1.0"],
         ["stress", "prices.csv", "--weights", "1.0", "--scenario", "crash=A:-0.2"],
+        ["evidence", "prices.csv"],
     ],
 )
 def test_analysis_commands_default_output_to_cwd(arguments: list[str]) -> None:
@@ -220,6 +227,7 @@ def test_upload_writes_default_output_to_current_working_directory(
     assert exit_code == 0
     assert (output_dir / "default_output_metrics.csv").is_file()
     assert (output_dir / "default_output_report.html").is_file()
+    assert (output_dir / "default_output_findings.json").is_file()
 
 
 def test_quickstart_command_lists_common_commands(capsys: pytest.CaptureFixture[str]) -> None:
@@ -233,6 +241,8 @@ def test_quickstart_command_lists_common_commands(capsys: pytest.CaptureFixture[
     assert "quantlab-app --csv" in captured
     assert "quantlab-app upload" in captured
     assert "quantlab-app status" in captured
+    assert "quantlab-app demo" in captured
+    assert "--open" in captured
 
 
 def test_standalone_optimize_workflow_exports_json(
@@ -342,3 +352,87 @@ def test_standalone_stress_workflow_exports_json(
 
     assert exit_code == 0
     assert (tmp_path / "standalone_stress.json").exists()
+
+
+def test_evidence_command_writes_findings_json(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from app import main
+
+    csv_path = tmp_path / "prices.csv"
+    pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2024-01-01", periods=60, freq="D"),
+            "close": [100.0 + i * 0.2 for i in range(60)],
+        }
+    ).to_csv(csv_path, index=False)
+
+    exit_code = main(
+        [
+            "evidence",
+            str(csv_path),
+            "--column",
+            "close",
+            "--window",
+            "10",
+            "--bootstrap",
+            "40",
+            "--alpha",
+            "0.05",
+            "--seed",
+            "7",
+            "--output-dir",
+            str(tmp_path),
+            "--dataset-name",
+            "evidence_test",
+        ]
+    )
+    captured = capsys.readouterr().out
+    json_path = tmp_path / "evidence_test_evidence.json"
+
+    assert exit_code == 0
+    assert "QuantLab evidence findings" in captured
+    assert json_path.exists()
+    payload = __import__("json").loads(json_path.read_text(encoding="utf-8"))
+    assert payload["count"] == 3
+    assert len(payload["findings"]) == 3
+    assert payload["settings"]["bootstrap"] == 40
+    assert payload["settings"]["seed"] == 7
+    assert "evidence" in payload["analyses_run"]
+    assert "Summary: 3 findings" in captured
+    assert "Verdicts: mean and serial-correlation findings are supported" in captured
+    assert "Normality (Jarque-Bera) findings have no interval" in captured
+
+
+def test_evidence_command_rejects_unknown_column(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from app import main
+
+    csv_path = tmp_path / "prices.csv"
+    pd.DataFrame({"close": [100.0 + i for i in range(20)]}).to_csv(
+        csv_path, index=False
+    )
+
+    exit_code = main(
+        ["evidence", str(csv_path), "--column", "missing", "--output-dir", str(tmp_path)]
+    )
+
+    assert exit_code == 1
+    assert "Unknown column" in capsys.readouterr().out
+
+
+def test_main_workflow_reports_missing_csv_without_traceback(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from app import main
+
+    exit_code = main(["--csv", str(tmp_path / "missing.csv")])
+    captured = capsys.readouterr().out
+
+    assert exit_code == 1
+    assert "file not found" in captured
+    assert "quickstart" in captured

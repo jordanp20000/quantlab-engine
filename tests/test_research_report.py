@@ -433,9 +433,10 @@ class TestResearchReportGenerator:
             },
         )
         html = generator.generate()
-        assert "<tr><td>dataset_name</td><td>sample</td></tr>" in html
-        assert "<tr><td>rows</td><td>300</td></tr>" in html
-        assert "<tr><td>engines</td><td>Statistics, Risk, Probability</td></tr>" in html
+        assert "<tr><td>Dataset name</td><td>sample</td></tr>" in html
+        assert "<tr><td>Rows</td><td>300</td></tr>" in html
+        assert "<tr><td>Columns</td><td>6</td></tr>" in html
+        assert "<tr><td>Engines</td><td>Statistics, Risk, Probability</td></tr>" in html
         assert "['Statistics'" not in html
 
     def test_save_to_file(
@@ -595,3 +596,58 @@ class TestResearchReportGenerator:
 
         assert "<svg" not in html
         assert "&lt;svg/onload=alert(document.domain)&gt;" in html
+
+    def test_report_renders_predictive_risk_analytics_and_interpretation(self) -> None:
+        from math_engine.risk_engine import RiskEngine
+        from math_engine.statistical_engine import StatisticalEngine
+        from research.predictive_validation import build_predictive_validation
+        from research.risk_analytics import build_risk_analytics
+
+        rng = np.random.default_rng(21)
+        returns = rng.normal(0.0008, 0.012, size=180)
+        close = 100.0 * np.cumprod(1.0 + returns)
+        df = pd.DataFrame(
+            {
+                "date": pd.date_range("2024-01-01", periods=len(close), freq="B"),
+                "close": close,
+            }
+        )
+        returns_series = df["close"].pct_change().dropna()
+        stat_result = StatisticalEngine(df, window=10, n_bootstrap=60).run()
+        predictive = build_predictive_validation(df, train_window=40, rolling_window=10)
+        analytics = build_risk_analytics(df, returns_series)
+        risk_result = RiskEngine(returns_series).run_all()
+
+        html = ResearchReportGenerator(
+            df=df,
+            statistical_result=stat_result,
+            risk_result=risk_result,
+            predictive_result=predictive,
+            risk_analytics=analytics,
+        ).generate()
+
+        assert "Predictive Validation" in html
+        assert "Out-of-Sample Forecast Error and Benchmarks" in html
+        assert "Rolling Predictive Accuracy and Signal Stability" in html
+        assert "Gross Signal Check Against Buy and Hold" in html
+        assert "Research Interpretation" in html
+        assert "Financial meaning" in html
+        assert "Out-of-sample survival" in html
+        assert "Additional evidence needed" in html
+        assert "Statistical significance does not prove profitability" in html
+        assert "Stress and Historical Scenario Analysis" in html
+        assert "Monte Carlo Portfolio Simulation" in html
+        assert "Correlation and Covariance of Returns" in html
+        assert "Expected Shortfall (95%)" in html
+        assert "Downside Deviation (annualized)" in html
+        assert "Max Drawdown Recovery Time" in html
+        assert "Worst Rolling Drawdown" in html
+        assert "q only" in html
+        assert "q + 95% interval" in html
+        assert "Verdicts: supported = q" not in html
+
+    def test_report_shows_placeholder_when_predictive_or_analytics_missing(self) -> None:
+        html = ResearchReportGenerator().generate()
+        assert "Predictive Validation" in html
+        assert "predictive validation was not generated" in html.lower()
+        assert "Research Interpretation" in html

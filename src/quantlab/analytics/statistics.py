@@ -16,12 +16,13 @@ Typical usage::
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pandas as pd
 
-from ..data.models import PortfolioData
 from math_engine.statistical_engine import StatisticalEngine, StatisticalResult
+
+from ..data.models import PortfolioData
 
 
 @dataclass
@@ -46,6 +47,8 @@ class StatisticalMetrics:
         Pairwise Pearson correlation matrix.
     covariance_matrix : pandas.DataFrame
         Pairwise covariance matrix.
+    findings : list
+        Evidence findings with intervals, tests, and verdicts.
     """
 
     summary: pd.DataFrame
@@ -54,6 +57,7 @@ class StatisticalMetrics:
     autocorrelation: dict[str, float]
     correlation_matrix: pd.DataFrame
     covariance_matrix: pd.DataFrame
+    findings: list[object] = field(default_factory=list)
 
 
 def statistics(data: PortfolioData, window: int = 20) -> StatisticalMetrics:
@@ -123,4 +127,5 @@ def statistics(data: PortfolioData, window: int = 20) -> StatisticalMetrics:
         autocorrelation=autocorr,
         correlation_matrix=corr_matrix,
         covariance_matrix=cov_matrix,
+        findings=list(getattr(result, "findings", [])),
     )

@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import tempfile
+import webbrowser
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -50,25 +53,26 @@ import logging
 from core.analysis_planner import AnalysisPlanner
 from core.config_loader import load_config
 from core.data_inspector import DataInspector, to_datetime_lenient
-from pandas_utils import as_series, scalar_float
 from core.dataset_classifier import DatasetClassifier
 from core.logging_utils import configure_logging
 from core.pipeline import build_analysis_bundle
 from math_engine import MathEngine
-from math_engine.probability_engine import ProbabilityEngine
-from math_engine.risk_engine import RiskEngine
-from math_engine.statistical_engine import StatisticalEngine
 from math_engine.optimization import (
     mean_variance_optimization,
     minimum_variance_portfolio,
     sharpe_ratio_optimization,
 )
-from quantlab.simulation import (
-    bootstrap_portfolio,
-    historical_scenario,
-    monte_carlo_portfolio,
-    portfolio_stress_test,
+from math_engine.overfitting import (
+    deflated_sharpe_ratio,
+    hansen_spa_test,
+    probabilistic_sharpe_ratio,
+    probability_of_backtest_overfitting,
+    sharpe_ratio,
+    white_reality_check,
 )
+from math_engine.probability_engine import ProbabilityEngine
+from math_engine.risk_engine import RiskEngine
+from math_engine.statistical_engine import StatisticalEngine
 from metrics import (
     add_order_book_imbalance_column,
     add_returns_column,
@@ -80,6 +84,13 @@ from metrics import (
     calculate_total_bid_liquidity,
     detect_market_regime,
 )
+from pandas_utils import as_series, scalar_float
+from quantlab.simulation import (
+    bootstrap_portfolio,
+    historical_scenario,
+    monte_carlo_portfolio,
+    portfolio_stress_test,
+)
 from research import (
     AnomalyDetectionEngine,
     BacktestEngine,
@@ -88,6 +99,8 @@ from research import (
     ScoringEngine,
     SignalEngine,
 )
+from research.predictive_validation import build_predictive_validation
+from research.risk_analytics import build_risk_analytics
 from time_series import TimeSeriesEngine
 from upload import CSVUploader, UploadReport
 from visualizations import plot_all_visualizations
@@ -138,6 +151,25 @@ def ensure_time_ordered(df: pd.DataFrame) -> pd.DataFrame:
         "they have been sorted before analysis."
     )
     return ordered
+
+
+VERDICT_LEGEND = (
+    "Verdicts: mean and serial-correlation findings are supported when "
+    "q < 0.05 and the 95% interval excludes zero. Normality (Jarque-Bera) "
+    "findings have no interval and are supported when q < 0.05. "
+    "weak = one of two conditions holds; not supported = no condition holds; "
+    "unclear = too few observations."
+)
+
+
+def open_in_browser(path: Path) -> None:
+    """Open a local file in the default web browser, or say how to open it."""
+    try:
+        opened = webbrowser.open(Path(path).resolve().as_uri())
+    except OSError:
+        opened = False
+    if not opened:
+        print(f"Could not open a browser. Open this file yourself: {path}")
 
 
 def load_csv(path: str | Path) -> pd.DataFrame:
@@ -208,6 +240,8 @@ def run_research_pipeline(
     prob_result = prob_engine.run_all()
     risk_engine = RiskEngine(returns)
     risk_result = risk_engine.run_all()
+    predictive_result = build_predictive_validation(df)
+    risk_analytics = build_risk_analytics(df, returns)
 
     math_engine = MathEngine(df, window=CONFIG["analysis"]["default_window"])
     math_engine_result = math_engine.run()
@@ -268,7 +302,7 @@ def run_research_pipeline(
                         slow_window=window_long,
                         price_col=price_col,
                     )
-                except Exception:
+                except Exception:  # noqa: BLE001
                     backtest_result = None
 
     report_generator = ResearchReportGenerator(
@@ -283,6 +317,8 @@ def run_research_pipeline(
         math_engine_result=math_engine_result,
         dataset_metadata=bundle["summary"],
         backtest_result=backtest_result,
+        predictive_result=predictive_result,
+        risk_analytics=risk_analytics,
     )
 
     return {
@@ -297,6 +333,8 @@ def run_research_pipeline(
         "ts_result": ts_result,
         "backtest_result": backtest_result,
         "math_engine_result": math_engine_result,
+        "predictive_result": predictive_result,
+        "risk_analytics": risk_analytics,
         "report_html": report_generator.generate(),
     }
 
@@ -463,6 +501,48 @@ def print_summary(
     if var_value is not None and cvar_value is not None:
         print(f"VaR: {var_value:.6f} | CVaR: {cvar_value:.6f}")
 
+    predictive_result = research.get("predictive_result")
+    if predictive_result is not None and getattr(predictive_result, "n_predictions", 0):
+        accuracy = getattr(predictive_result, "directional_accuracy", None)
+        models = getattr(predictive_result, "models", {}) or {}
+        model_name = getattr(predictive_result, "model", "Rolling mean return")
+        model_metrics = models.get(model_name, {})
+        benchmark_metrics = models.get("Random walk (zero forecast)", {})
+        print("\nPredictive validation (walk-forward, out of sample):")
+        print(f"  - predictions: {predictive_result.n_predictions}")
+        if accuracy is not None:
+            print(f"  - directional accuracy: {accuracy:.2%}")
+        if model_metrics and benchmark_metrics:
+            print(
+                "  - RMSE vs random walk: "
+                f"{model_metrics.get('rmse', float('nan')):.6f} vs "
+                f"{benchmark_metrics.get('rmse', float('nan')):.6f}"
+            )
+
+    stat_result = research.get("stat_result")
+    findings = getattr(stat_result, "findings", None) or []
+    print("\nEvidence findings:")
+    if findings:
+        counts: dict[str, int] = {}
+        for finding in findings:
+            verdict = str(getattr(finding, "verdict", "unclear"))
+            counts[verdict] = counts.get(verdict, 0) + 1
+        order = ("supported", "weak", "not_supported", "unclear")
+        counts_text = ", ".join(
+            f"{verdict.replace('_', ' ')}: {counts.get(verdict, 0)}"
+            for verdict in order
+        )
+        print(f"  - total: {len(findings)} ({counts_text})")
+        print(f"  {VERDICT_LEGEND}")
+        for finding in findings:
+            verdict = str(getattr(finding, "verdict", "unclear")).replace("_", " ")
+            print(
+                f"  - [{verdict}] {getattr(finding, 'column', '')}: "
+                f"{getattr(finding, 'claim', '')}"
+            )
+    else:
+        print("  - none")
+
 
 def print_upload_report(report: UploadReport) -> None:
     """Print a clear inspection summary for an uploaded dataset.
@@ -569,7 +649,7 @@ def export_outputs(
         if not report_html:
             raise ValueError("No report HTML generated")
         Path(report_path).write_text(report_html, encoding="utf-8")
-    except Exception:
+    except Exception:  # noqa: BLE001
         fallback_html = (
             "<!DOCTYPE html><html><body>"
             f"<h1>{dataset_name} analysis export</h1>"
@@ -583,10 +663,40 @@ def export_outputs(
     try:
         if "report.css" in Path(report_path).read_text(encoding="utf-8"):
             css_path.write_text(ResearchReportGenerator._style_css(), encoding="utf-8")
-    except Exception:
+    except Exception:  # noqa: BLE001
         css_path.write_text(ResearchReportGenerator._style_css(), encoding="utf-8")
 
-    return [metrics_path, report_path, plots_dir, css_path]
+    findings_path = output_dir / f"{dataset_name}_findings.json"
+    stat_result = research.get("stat_result")
+    findings = getattr(stat_result, "findings", None) or []
+    findings_payload = {
+        "dataset_name": dataset_name,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "count": len(findings),
+        "findings": [finding.to_dict() for finding in findings],
+    }
+    findings_path.write_text(
+        json.dumps(_json_safe(findings_payload), indent=2, sort_keys=True, allow_nan=False),
+        encoding="utf-8",
+    )
+
+    paths = [metrics_path, report_path, plots_dir, css_path, findings_path]
+
+    predictive_result = research.get("predictive_result")
+    if predictive_result is not None and hasattr(predictive_result, "to_dict"):
+        predictive_path = output_dir / f"{dataset_name}_predictive.json"
+        predictive_payload = {
+            "dataset_name": dataset_name,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "predictive_validation": predictive_result.to_dict(),
+        }
+        predictive_path.write_text(
+            json.dumps(_json_safe(predictive_payload), indent=2, sort_keys=True, allow_nan=False),
+            encoding="utf-8",
+        )
+        paths.append(predictive_path)
+
+    return paths
 
 
 def print_project_status(output_dir: str | Path = "quantlab_output") -> int:
@@ -646,6 +756,12 @@ def print_quick_start() -> None:
     print("   quantlab-app --csv C:\\path\\to\\data.csv --dataset-name mydata --full-mode")
     print("\n5. Run optimization:")
     print("   quantlab-app optimize C:\\path\\to\\asset_returns.csv --method minimum_variance")
+    print("\n6. Run evidence checks:")
+    print("   quantlab-app evidence C:\\path\\to\\data.csv")
+    print("\n7. Run the repeatable demo:")
+    print("   quantlab-app demo")
+    print("\n8. Open the HTML report in a browser when a run finishes:")
+    print("   quantlab-app --csv C:\\path\\to\\data.csv --open")
 
 
 def _find_asset_returns(df: pd.DataFrame) -> pd.DataFrame:
@@ -792,6 +908,144 @@ def run_stress(args: argparse.Namespace) -> int:
     return 0
 
 
+def _overfit_returns(df: pd.DataFrame, column: str) -> pd.Series:
+    """Return a return series for one column, converting price-like columns."""
+    series = pd.to_numeric(as_series(df[column]), errors="coerce")
+    series = series.replace([float("inf"), float("-inf")], float("nan")).dropna()
+    normalized = column.strip().lower()
+    price_names = {
+        "open", "high", "low", "close", "adj_close", "adj close",
+        "price", "midpoint", "mid_price", "midprice", "settle",
+        "settlement", "nav",
+    }
+    if normalized in price_names:
+        return series.pct_change(fill_method=None).dropna()
+    return series
+
+
+def _json_safe(value: Any) -> Any:
+    """Recursively replace non-finite numbers with ``None``."""
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def run_overfit(args: argparse.Namespace) -> int:
+    """Run probabilistic and deflated Sharpe checks plus data-snooping tests."""
+    try:
+        df = load_csv(args.file)
+        numeric_cols = df.select_dtypes(include="number").columns.tolist()
+        if not numeric_cols:
+            raise ValueError("No numeric columns found in the CSV file.")
+
+        if args.variants:
+            missing = [col for col in args.variants if col not in df.columns]
+            if missing:
+                raise ValueError(f"Unknown variant column(s): {missing}")
+            variant_columns = list(args.variants)
+        else:
+            column = args.column
+            if column is None:
+                price_names = {
+                    "close", "adj_close", "price", "midpoint", "mid_price",
+                    "settle", "settlement", "nav",
+                }
+                column = next(
+                    (col for col in numeric_cols if col.strip().lower() in price_names),
+                    numeric_cols[0],
+                )
+            if column not in df.columns:
+                raise ValueError(
+                    f"Unknown column: {column}. "
+                    f"Numeric columns: {', '.join(numeric_cols) or 'none'}"
+                )
+            variant_columns = [column]
+
+        returns_by_column = {
+            col: _overfit_returns(df, col) for col in variant_columns
+        }
+        primary = returns_by_column[variant_columns[0]]
+        output: dict[str, Any] = {
+            "file": str(args.file),
+            "columns": variant_columns,
+            "n_observations": len(primary),
+            "n_trials": int(args.trials),
+            "sharpe_ratio": sharpe_ratio(primary),
+            "probabilistic_sharpe_ratio": probabilistic_sharpe_ratio(primary),
+            "deflated_sharpe_ratio": deflated_sharpe_ratio(
+                primary, n_trials=int(args.trials)
+            ),
+        }
+
+        if len(variant_columns) >= 2:
+            matrix = pd.DataFrame(returns_by_column)
+            output["probability_of_backtest_overfitting"] = (
+                probability_of_backtest_overfitting(
+                    matrix, n_splits=int(args.n_splits)
+                )
+            )
+            if args.benchmark:
+                if args.benchmark not in df.columns:
+                    raise ValueError(f"Unknown benchmark column: {args.benchmark}")
+                benchmark = _overfit_returns(df, args.benchmark)
+            else:
+                benchmark = pd.Series(
+                    0.0, index=primary.index, dtype=float
+                )
+            aligned = matrix.join(benchmark.rename("__benchmark__"), how="inner")
+            candidates = aligned[variant_columns]
+            bench = aligned["__benchmark__"]
+            output["white_reality_check"] = white_reality_check(
+                candidates,
+                bench,
+                n_bootstrap=int(args.n_bootstrap),
+                seed=int(args.seed),
+            ).to_dict()
+            output["hansen_spa_test"] = hansen_spa_test(
+                candidates,
+                bench,
+                n_bootstrap=int(args.n_bootstrap),
+                seed=int(args.seed),
+            ).to_dict()
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(f"Error: {exc}")
+        return 1
+
+    output = _json_safe(output)
+    print("\n=== QuantLab overfitting checks ===")
+    print(f"Sharpe ratio: {output.get('sharpe_ratio')}")
+    print(f"Probabilistic Sharpe ratio: {output.get('probabilistic_sharpe_ratio')}")
+    print(f"Deflated Sharpe ratio: {output.get('deflated_sharpe_ratio')}")
+    if "probability_of_backtest_overfitting" in output:
+        print(
+            "Probability of backtest overfitting: "
+            f"{output['probability_of_backtest_overfitting']}"
+        )
+        wrc = output["white_reality_check"]
+        spa = output["hansen_spa_test"]
+        print(f"White Reality Check p-value: {wrc['p_value']}")
+        print(f"Hansen SPA p-value: {spa['p_value']}")
+    else:
+        print(
+            "Note: PBO, White Reality Check, and Hansen SPA "
+            "need two or more --variants."
+        )
+
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    json_path = output_dir / f"{_sanitize_dataset_name(args.dataset_name)}_overfitting.json"
+    json_path.write_text(
+        json.dumps(output, indent=2, sort_keys=True, allow_nan=False),
+        encoding="utf-8",
+    )
+    print(f"Exported: {json_path}")
+    return 0
+
+
 def run_simulate(args: argparse.Namespace) -> int:
     """Run Monte Carlo or historical simulation as a standalone workflow."""
     try:
@@ -859,6 +1113,111 @@ def run_simulate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _format_number(value: Any, digits: int = 4) -> str:
+    """Format an optional number for the evidence table."""
+    if isinstance(value, (int, float)) and math.isfinite(float(value)):
+        return f"{float(value):.{digits}g}"
+    return "n/a"
+
+
+def run_evidence(args: argparse.Namespace) -> int:
+    """Run statistical evidence checks on a CSV and export the findings."""
+    try:
+        df = load_csv(args.file)
+        numeric_cols = df.select_dtypes(include="number").columns.tolist()
+        if not numeric_cols:
+            raise ValueError("No numeric columns found in the CSV file.")
+        if args.column is not None and args.column not in df.columns:
+            raise ValueError(
+                f"Unknown column: {args.column}. "
+                f"Numeric columns: {', '.join(numeric_cols) or 'none'}"
+            )
+        columns = [args.column] if args.column is not None else None
+        if columns is not None and args.column not in numeric_cols:
+            raise ValueError(
+                f"Column is not numeric: {args.column}. "
+                f"Numeric columns: {', '.join(numeric_cols) or 'none'}"
+            )
+        engine = StatisticalEngine(
+            df,
+            window=int(args.window),
+            columns=columns,
+            n_bootstrap=int(args.bootstrap),
+            alpha=float(args.alpha),
+            seed=int(args.seed),
+        )
+        result = engine.run()
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"Error: {exc}")
+        return 1
+
+    findings = result.findings
+    print("\n=== QuantLab evidence findings ===")
+    print(f"Columns: {', '.join(engine.columns)}")
+    if findings:
+        print(
+            f"{'Verdict':<14} {'Column':<16} {'Basis':<14} "
+            f"{'Estimate':>12} {'95% interval':>24} {'q-value':>10}  Claim"
+        )
+        for finding in findings:
+            interval = (
+                f"[{_format_number(finding.ci_lower)}, "
+                f"{_format_number(finding.ci_upper)}]"
+                if finding.ci_lower is not None and finding.ci_upper is not None
+                else "n/a"
+            )
+            print(
+                f"{finding.verdict.replace('_', ' '):<14} "
+                f"{finding.column!s:<16} {finding.basis:<14} "
+                f"{_format_number(finding.estimate):>12} {interval:>24} "
+                f"{_format_number(finding.q_value):>10}  {finding.claim}"
+            )
+    else:
+        print("No evidence findings were produced.")
+
+    if findings:
+        counts: dict[str, int] = {}
+        for finding in findings:
+            verdict = str(finding.verdict)
+            counts[verdict] = counts.get(verdict, 0) + 1
+        order = ("supported", "weak", "not_supported", "unclear")
+        counts_text = ", ".join(
+            f"{verdict.replace('_', ' ')}: {counts.get(verdict, 0)}"
+            for verdict in order
+        )
+        print(f"\nSummary: {len(findings)} findings ({counts_text})")
+    print(VERDICT_LEGEND)
+
+    dataset_name = _sanitize_dataset_name(args.dataset_name)
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "file": str(args.file),
+        "dataset_name": dataset_name,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "columns": engine.columns,
+        "settings": {
+            "window": int(args.window),
+            "bootstrap": int(args.bootstrap),
+            "alpha": float(args.alpha),
+            "seed": int(args.seed),
+        },
+        "count": len(findings),
+        "findings": result.findings_to_dict(),
+        "analyses_run": result.analyses_run,
+        "executed_engines": result.executed_engines,
+        "skipped_engines": result.skipped_engines,
+        "notes": result.notes,
+    }
+    json_path = output_dir / f"{dataset_name}_evidence.json"
+    json_path.write_text(
+        json.dumps(_json_safe(payload), indent=2, sort_keys=True, allow_nan=False),
+        encoding="utf-8",
+    )
+    print(f"Exported: {json_path}")
+    return 0
+
+
 def run_upload(args: argparse.Namespace) -> int:
     """Run the user-facing CSV upload workflow.
 
@@ -909,6 +1268,11 @@ def run_upload(args: argparse.Namespace) -> int:
     print("\nExported artifacts:")
     for path in exported:
         print(f"  - {path}")
+
+    report_path = output_dir / f"{dataset_name}_report.html"
+    print(f"\nReport: {report_path}")
+    if args.open_report:
+        open_in_browser(report_path)
 
     return 0
 
@@ -961,6 +1325,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Run the full research stack including signals, scoring, recommendations, anomaly detection, and time-series analysis",
     )
+    parser.add_argument(
+        "--open",
+        dest="open_report",
+        action="store_true",
+        help="Open the HTML report in the default browser when the run finishes",
+    )
 
     # ``upload`` sub-command - the user-facing CSV upload workflow.
     # Uploaded files are validated in memory and run through the same pipeline.
@@ -984,6 +1354,25 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         description="Print the essential commands for setup, sample analysis, upload workflow, and status checks.",
     )
     quickstart_parser.set_defaults(command="quickstart")
+
+    demo_parser = subparsers.add_parser(
+        "demo",
+        help="Run the repeatable demo on synthetic sample data",
+        description="Create a deterministic sample CSV and run the main analysis, "
+        "evidence checks, overfit checks, and a bootstrap simulation.",
+    )
+    demo_parser.add_argument(
+        "--output-dir",
+        default="quantlab_output/demo",
+        help="Directory for demo artifacts (default: ./quantlab_output/demo)",
+    )
+    demo_parser.add_argument(
+        "--open",
+        dest="open_report",
+        action="store_true",
+        help="Open the HTML report in the default browser when the demo finishes",
+    )
+    demo_parser.set_defaults(command="demo")
 
     optimize_parser = subparsers.add_parser(
         "optimize",
@@ -1064,6 +1453,63 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     stress_parser.add_argument("--dataset-name", default="quantlab_stress")
     stress_parser.set_defaults(command="stress")
 
+    overfit_parser = subparsers.add_parser(
+        "overfit",
+        help="Check a strategy or strategy family for overfitting and data snooping",
+        description="Compute probabilistic and deflated Sharpe ratios, the "
+        "probability of backtest overfitting, White's Reality Check, and "
+        "Hansen's SPA test.",
+    )
+    overfit_parser.add_argument("file", help="Path to the CSV file")
+    overfit_parser.add_argument(
+        "--column",
+        default=None,
+        help="Return or price column for a single-strategy check",
+    )
+    overfit_parser.add_argument(
+        "--trials",
+        type=int,
+        default=1,
+        help="Number of strategy variants tried before selection (default: 1)",
+    )
+    overfit_parser.add_argument(
+        "--variants",
+        nargs="+",
+        default=None,
+        help="Two or more return or price columns for the strategy-family checks",
+    )
+    overfit_parser.add_argument(
+        "--benchmark",
+        default=None,
+        help="Return or price column to compare against; defaults to zero return",
+    )
+    overfit_parser.add_argument("--n-splits", type=int, default=8)
+    overfit_parser.add_argument("--n-bootstrap", type=int, default=1000)
+    overfit_parser.add_argument("--seed", type=int, default=42)
+    overfit_parser.add_argument("--output-dir", default="quantlab_output")
+    overfit_parser.add_argument("--dataset-name", default="quantlab_overfitting")
+    overfit_parser.set_defaults(command="overfit")
+
+    evidence_parser = subparsers.add_parser(
+        "evidence",
+        help="Compute evidence findings for a CSV file",
+        description="Run the statistical evidence checks and write the findings "
+        "to a JSON file.",
+    )
+    evidence_parser.add_argument("file", help="Path to the CSV file")
+    evidence_parser.add_argument(
+        "--column",
+        default=None,
+        help="Numeric column to analyze; defaults to all numeric columns",
+    )
+    evidence_parser.add_argument("--window", type=int, default=20)
+    evidence_parser.add_argument("--bootstrap", type=int, default=400)
+    evidence_parser.add_argument("--alpha", type=float, default=0.05)
+    evidence_parser.add_argument("--seed", type=int, default=42)
+    evidence_parser.add_argument("--output-dir", default="quantlab_output")
+    evidence_parser.add_argument("--dataset-name", default="quantlab_evidence")
+    evidence_parser.set_defaults(command="evidence")
+
     upload_parser = subparsers.add_parser(
         "upload",
         help="Upload a CSV file from disk and run the QuantLab analysis pipeline on it",
@@ -1087,6 +1533,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Run the full research stack including signals, scoring, recommendations, anomaly detection, and time-series analysis",
     )
+    upload_parser.add_argument(
+        "--open",
+        dest="open_report",
+        action="store_true",
+        help="Open the HTML report in the default browser when the run finishes",
+    )
 
     return parser.parse_args(argv)
 
@@ -1101,6 +1553,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print_quick_start()
         return 0
 
+    if getattr(args, "command", None) == "demo":
+        from quantlab.demo import run_demo
+
+        return run_demo(args.output_dir, open_report=args.open_report)
+
     if getattr(args, "command", None) == "optimize":
         return run_optimize(args)
 
@@ -1109,6 +1566,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if getattr(args, "command", None) == "stress":
         return run_stress(args)
+
+    if getattr(args, "command", None) == "overfit":
+        return run_overfit(args)
+
+    if getattr(args, "command", None) == "evidence":
+        return run_evidence(args)
 
     # ``upload`` sub-command: user-facing CSV upload workflow.
     if getattr(args, "command", None) == "upload":
@@ -1124,7 +1587,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     output_dir = Path(args.output_dir)
     dataset_name = _sanitize_dataset_name(args.dataset_name)
 
-    df = load_csv(csv_path)
+    if not csv_path.is_file():
+        print(f"Error: file not found: {csv_path}")
+        print(
+            "Check the path and try again "
+            "(run 'quantlab-app quickstart' for examples)."
+        )
+        return 1
+    try:
+        df = load_csv(csv_path)
+    except (OSError, ValueError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
+        print(f"Error: could not read CSV: {exc}")
+        return 1
+    if df.empty:
+        print(f"Error: CSV has no rows: {csv_path}")
+        return 1
+
     summary = build_analysis_summary(df, dataset_name=dataset_name)
     research = run_research_pipeline(df, dataset_name=dataset_name, full_mode=args.full_mode)
 
@@ -1137,6 +1615,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     print("\nExported artifacts:")
     for path in exported:
         print(f"  - {path}")
+
+    report_path = output_dir / f"{dataset_name}_report.html"
+    print(f"\nReport: {report_path}")
+    if getattr(args, "open_report", False):
+        open_in_browser(report_path)
 
     return 0
 
