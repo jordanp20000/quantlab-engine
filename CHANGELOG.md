@@ -13,6 +13,7 @@ All notable changes to QuantLab will be documented in this file.
 - README badges and clearer project overview for public-facing repository presentation.
 
 ### Changed
+- Added charts inside report sections: drawdown, return distribution, and Monte Carlo percentiles in Risk Analysis; out-of-sample growth in Predictive Validation; and the equity curve in Backtest.
 - Improved README alignment with actual CLI behavior and dataset-agnostic workflow expectations.
 - Rewrote README to cover capabilities, verdict rules, clone URL, tests, outputs, CLI, and project layout.
 

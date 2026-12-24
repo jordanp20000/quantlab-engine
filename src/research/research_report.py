@@ -114,6 +114,18 @@ class ResearchReportGenerator:
         The report title.
     """
 
+    _CHART_PALETTE: ClassVar[dict[str, str]] = {
+        "ink": "#171614",
+        "muted": "#736c60",
+        "rule": "#d9d2c2",
+        "grid": "#e6e0d3",
+        "paper": "#f4f1e8",
+        "primary": "#171614",
+        "secondary": "#9a2f1f",
+        "accent": "#9a6a12",
+        "bar": "#c9bca4",
+    }
+
     def __init__(
         self,
         df: pd.DataFrame | None = None,
@@ -689,6 +701,75 @@ th.num { font-family: var(--font-sans); font-size: 10.5px; }
                 return candidate
         return None
 
+    @staticmethod
+    def _pyplot():
+        """Import pyplot with the non-interactive Agg backend."""
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        return plt
+
+    @staticmethod
+    def _chart_time_axis(df: pd.DataFrame) -> tuple[Any, bool]:
+        """Return x-axis values for *df* and whether they are dates."""
+        x_values: Any = df.index
+        for candidate in ("date", "timestamp", "datetime", "system_time", "time"):
+            if candidate not in df.columns:
+                continue
+            try:
+                parsed = pd.to_datetime(df[candidate], errors="coerce")
+            except Exception:
+                logger.debug(
+                    "Could not parse date column %s", candidate, exc_info=True
+                )
+                parsed = None
+            if parsed is not None and parsed.notna().any():
+                return parsed, True
+        return x_values, False
+
+    @classmethod
+    def _chart_axis(
+        cls, ax, title: str, ylabel: str, *, date_axis: bool = False
+    ) -> None:
+        """Apply the report chart style to *ax*."""
+        import matplotlib.dates as mdates
+        from matplotlib.ticker import MaxNLocator
+
+        colors = cls._CHART_PALETTE
+        ax.set_facecolor("none")
+        ax.set_title(
+            title,
+            loc="left",
+            fontsize=11.5,
+            fontweight="bold",
+            color=colors["ink"],
+            pad=10,
+        )
+        ax.set_ylabel(ylabel, fontsize=9, color=colors["muted"])
+        ax.tick_params(colors=colors["muted"], labelsize=8.5, length=0)
+        for spine in ("top", "right"):
+            ax.spines[spine].set_visible(False)
+        for spine in ("left", "bottom"):
+            ax.spines[spine].set_color(colors["rule"])
+        ax.grid(axis="y", color=colors["grid"], linewidth=0.8)
+        ax.set_axisbelow(True)
+        if date_axis:
+            locator = mdates.AutoDateLocator(minticks=3, maxticks=6)
+            ax.xaxis.set_major_locator(locator)
+            ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
+        else:
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=6))
+
+    @classmethod
+    def _finish_chart(cls, fig, plt) -> str:
+        """Render *fig* to a base64 PNG and close it."""
+        fig.tight_layout()
+        image = cls._fig_to_base64(fig)
+        plt.close(fig)
+        return image
+
     @classmethod
     def _figure_html(
         cls, img: str, alt: str, title: str, caption: str, *, wide: bool = False
@@ -814,6 +895,292 @@ th.num { font-family: var(--font-sans); font-size: 10.5px; }
         img_str = base64.b64encode(buf.read()).decode("utf-8")
         buf.close()
         return img_str
+
+    def _clean_series_frame(
+        self, column: str
+    ) -> tuple[pd.Series, pd.Series, bool] | None:
+        """Return a clean numeric series and its x-axis values."""
+        if self.df is None or column not in self.df.columns:
+            return None
+        numeric = as_series(pd.to_numeric(as_series(self.df[column]), errors="coerce"))
+        numeric = numeric.replace([float("inf"), float("-inf")], float("nan"))
+        mask = numeric.notna()
+        if not bool(mask.any()):
+            return None
+        x_values, x_is_date = self._chart_time_axis(self.df)
+        all_x = pd.Series(x_values, index=self.df.index)
+        x_axis = pd.Series(all_x.to_numpy()[mask.to_numpy()])
+        series = numeric[mask].reset_index(drop=True)
+        return series, x_axis, x_is_date
+
+    def _drawdown_chart(self) -> str:
+        """Build a drawdown-from-peak chart for the price column."""
+        if self.df is None:
+            return ""
+        column = self._price_column(self.df)
+        if column is None:
+            return ""
+        frame = self._clean_series_frame(column)
+        if frame is None:
+            return ""
+        try:
+            plt = self._pyplot()
+        except ImportError:
+            return ""
+        from matplotlib.ticker import FuncFormatter
+
+        prices, x_axis, x_is_date = frame
+        drawdown = prices / prices.cummax() - 1.0
+        if not drawdown.notna().any():
+            return ""
+        colors = self._CHART_PALETTE
+        x_plot = x_axis.to_numpy()
+        y_plot = drawdown.to_numpy()
+        fig, ax = plt.subplots(figsize=(10, 3.0))
+        ax.fill_between(
+            x_plot, y_plot, 0, color=colors["secondary"], alpha=0.16, linewidth=0
+        )
+        ax.plot(x_plot, y_plot, color=colors["secondary"], linewidth=1.3)
+        self._chart_axis(
+            ax, "Drawdown from prior peak", "Drawdown", date_axis=x_is_date
+        )
+        ax.yaxis.set_major_formatter(
+            FuncFormatter(lambda value, _pos: f"{value:.0%}")
+        )
+        label = column.replace("_", " ")
+        return self._figure_html(
+            self._finish_chart(fig, plt),
+            f"Drawdown from prior peak for {label} line chart",
+            "Drawdown from prior peak",
+            f"Percent fall from the highest {label} value seen so far in the "
+            "sample.",
+            wide=True,
+        )
+
+    def _distribution_charts(self) -> list[str]:
+        """Build a period-return histogram and a Monte Carlo percentile chart."""
+        cards: list[str] = []
+        if self.df is None:
+            return cards
+        column = self._price_column(self.df)
+        if column is None:
+            return cards
+        frame = self._clean_series_frame(column)
+        if frame is None:
+            return cards
+        try:
+            plt = self._pyplot()
+        except ImportError:
+            return cards
+        from matplotlib.lines import Line2D
+        from matplotlib.ticker import FuncFormatter
+
+        colors = self._CHART_PALETTE
+        prices, _x_axis, _x_is_date = frame
+        returns = (
+            prices.pct_change()
+            .replace([float("inf"), float("-inf")], float("nan"))
+            .dropna()
+        )
+        if len(returns) >= 5:
+            fig, ax = plt.subplots(figsize=(5.6, 2.9))
+            bins = min(40, max(10, int(len(returns) ** 0.5) * 2))
+            ax.hist(
+                returns.to_numpy(),
+                bins=bins,
+                color=colors["bar"],
+                edgecolor=colors["paper"],
+                linewidth=0.6,
+            )
+            ax.axvline(0.0, color=colors["ink"], linewidth=0.9)
+            handles: list[Any] = []
+            legend_labels: list[str] = []
+            var = getattr(self.probability_result, "var", None)
+            if isinstance(var, (int, float)) and math.isfinite(float(var)):
+                ax.axvline(
+                    float(var), color=colors["secondary"], linewidth=1.1, linestyle="--"
+                )
+                handles.append(
+                    Line2D([0], [0], color=colors["secondary"], linewidth=1.1, linestyle="--")
+                )
+                legend_labels.append(f"VaR 95% ({float(var):.1%})")
+            cvar = getattr(self.probability_result, "cvar", None)
+            if isinstance(cvar, (int, float)) and math.isfinite(float(cvar)):
+                ax.axvline(
+                    float(cvar), color=colors["accent"], linewidth=1.1, linestyle=":"
+                )
+                handles.append(
+                    Line2D([0], [0], color=colors["accent"], linewidth=1.1, linestyle=":")
+                )
+                legend_labels.append(f"CVaR 95% ({float(cvar):.1%})")
+            self._chart_axis(ax, "Distribution of period returns", "Periods")
+            ax.xaxis.set_major_formatter(
+                FuncFormatter(lambda value, _pos: f"{value:.0%}")
+            )
+            if handles:
+                legend = ax.legend(
+                    handles, legend_labels, frameon=False, fontsize=8, loc="upper left"
+                )
+                for item in legend.get_texts():
+                    item.set_color(colors["muted"])
+            cards.append(
+                self._figure_html(
+                    self._finish_chart(fig, plt),
+                    "Histogram of period returns with tail risk lines",
+                    "Distribution of period returns",
+                    "Histogram of simple period returns from the price column. "
+                    "Dashed and dotted lines mark the 95% Value at Risk and CVaR "
+                    "levels when available.",
+                )
+            )
+
+        monte_carlo = getattr(self.risk_analytics, "monte_carlo", None) or {}
+        raw_values = [
+            monte_carlo.get("q05"),
+            monte_carlo.get("median_return"),
+            monte_carlo.get("mean_return"),
+            monte_carlo.get("q95"),
+        ]
+        if all(
+            isinstance(value, (int, float)) and math.isfinite(float(value))
+            for value in raw_values
+        ):
+            numbers = [float(value) for value in raw_values]
+            labels = ["5th pct", "Median", "Mean", "95th pct"]
+            fig, ax = plt.subplots(figsize=(5.6, 2.9))
+            bar_colors = [
+                colors["secondary"] if value < 0 else colors["bar"] for value in numbers
+            ]
+            ax.bar(range(len(numbers)), numbers, color=bar_colors, width=0.62)
+            ax.axhline(0.0, color=colors["ink"], linewidth=0.9)
+            self._chart_axis(
+                ax, "Monte Carlo terminal return percentiles", "Terminal return"
+            )
+            ax.set_xticks(range(len(numbers)), labels)
+            ax.yaxis.set_major_formatter(
+                FuncFormatter(lambda value, _pos: f"{value:.0%}")
+            )
+            horizon = monte_carlo.get("horizon_steps")
+            horizon_text = f" over {horizon} periods" if horizon else ""
+            cards.append(
+                self._figure_html(
+                    self._finish_chart(fig, plt),
+                    "Bar chart of Monte Carlo terminal return percentiles",
+                    "Monte Carlo terminal return percentiles",
+                    f"Simulated terminal returns{horizon_text}: 5th percentile, "
+                    "median, mean, and 95th percentile. The simulation assumes "
+                    "normal period returns with constant mean and covariance.",
+                )
+            )
+        return cards
+
+    def _predictive_chart(self) -> str:
+        """Build a gross cumulative return chart for the walk-forward forecast."""
+        result = self.predictive_result
+        if result is None or not getattr(result, "n_predictions", 0):
+            return ""
+        if self.df is None:
+            return ""
+        column = getattr(result, "column", "") or self._price_column(self.df)
+        if not column:
+            return ""
+        frame = self._clean_series_frame(column)
+        if frame is None:
+            return ""
+        try:
+            plt = self._pyplot()
+        except ImportError:
+            return ""
+
+        prices, x_axis, x_is_date = frame
+        returns = (
+            prices.pct_change()
+            .replace([float("inf"), float("-inf")], float("nan"))
+            .dropna()
+        )
+        train_window = int(getattr(result, "train_window", 0) or 0)
+        if train_window < 5 or len(returns) <= train_window:
+            return ""
+        forecast = returns.rolling(train_window).mean().shift(1)
+        pairs = pd.DataFrame(
+            {"realised": returns, "forecast": forecast}
+        ).iloc[train_window:].dropna()
+        if pairs.empty:
+            return ""
+        positions = (pairs["forecast"] > 0).astype(float)
+        strategy = (1.0 + positions * pairs["realised"]).cumprod()
+        buy_hold = (1.0 + pairs["realised"]).cumprod()
+        x_plot = x_axis.iloc[pairs.index.to_numpy()].to_numpy()
+        colors = self._CHART_PALETTE
+        fig, ax = plt.subplots(figsize=(10, 3.2))
+        ax.plot(
+            x_plot, buy_hold.to_numpy(), color=colors["accent"], linewidth=1.3, label="Buy and hold"
+        )
+        ax.plot(
+            x_plot,
+            strategy.to_numpy(),
+            color=colors["primary"],
+            linewidth=1.6,
+            label=str(getattr(result, "model", "Forecast")),
+        )
+        ax.axhline(1.0, color=colors["rule"], linewidth=1.0)
+        self._chart_axis(
+            ax, "Out-of-sample growth of 1 (gross)", "Growth of 1", date_axis=x_is_date
+        )
+        legend = ax.legend(frameon=False, fontsize=8, loc="upper left")
+        for item in legend.get_texts():
+            item.set_color(colors["muted"])
+        return self._figure_html(
+            self._finish_chart(fig, plt),
+            "Out-of-sample growth of 1 for the forecast rule and buy and hold",
+            "Out-of-sample growth",
+            "Cumulative growth of 1 from the forecast rule (long when the "
+            "forecast is positive, cash otherwise) and from buy and hold. Both "
+            "lines are gross of costs and match the gross simulation table.",
+            wide=True,
+        )
+
+    def _equity_chart(self, equity: Any) -> str:
+        """Build a line chart of the backtest equity curve."""
+        try:
+            plt = self._pyplot()
+        except ImportError:
+            return ""
+        from matplotlib.ticker import FuncFormatter
+
+        values = pd.to_numeric(pd.Series(equity), errors="coerce")
+        values = values.replace([float("inf"), float("-inf")], float("nan")).dropna()
+        if values.empty:
+            return ""
+        index = values.index
+        x: Any = index
+        x_is_date = False
+        if isinstance(index, pd.DatetimeIndex) or any(
+            isinstance(item, str) for item in list(index[:5])
+        ):
+            parsed = pd.to_datetime(index, errors="coerce")
+            if pd.notna(pd.Series(parsed)).any():
+                x = parsed
+                x_is_date = True
+        colors = self._CHART_PALETTE
+        y_plot = values.to_numpy()
+        fig, ax = plt.subplots(figsize=(10, 3.2))
+        ax.fill_between(
+            x, y_plot, float(values.min()), color=colors["bar"], alpha=0.25, linewidth=0
+        )
+        ax.plot(x, y_plot, color=colors["primary"], linewidth=1.6)
+        self._chart_axis(ax, "Equity curve", "Account value", date_axis=x_is_date)
+        ax.yaxis.set_major_formatter(
+            FuncFormatter(lambda value, _pos: f"{value:,.0f}")
+        )
+        return self._figure_html(
+            self._finish_chart(fig, plt),
+            "Backtest equity curve line chart",
+            "Equity curve",
+            "Account value across the backtest, net of commissions and using "
+            "fill prices for slippage.",
+            wide=True,
+        )
 
     # ------------------------------------------------------------------
     # Section generators
@@ -1237,6 +1604,9 @@ th.num { font-family: var(--font-sans); font-size: 10.5px; }
             "times are shown in observation periods.</p>"
         )
         parts.append(self._df_to_html_table(pd.DataFrame(risk_data)))
+        drawdown_chart = self._drawdown_chart()
+        if drawdown_chart:
+            parts.append('<div class="chart-grid">' + drawdown_chart + "</div>")
 
         analytics = self.risk_analytics
         if analytics is not None:
@@ -1313,6 +1683,14 @@ th.num { font-family: var(--font-sans); font-size: 10.5px; }
             else:
                 parts.append(
                     "<p><em>Monte Carlo simulation was not available for this return series.</em></p>"
+                )
+
+            distribution_charts = self._distribution_charts()
+            if distribution_charts:
+                parts.append(
+                    '<div class="chart-grid">'
+                    + "".join(distribution_charts)
+                    + "</div>"
                 )
 
             parts.append("<h3>Correlation and Covariance of Returns</h3>")
@@ -1563,6 +1941,10 @@ th.num { font-family: var(--font-sans); font-size: 10.5px; }
                 "commissions, slippage, taxes, and financing costs, so positive "
                 "gross results are not proof of a tradable edge.</p>"
             )
+
+        predictive_chart = self._predictive_chart()
+        if predictive_chart:
+            parts.append('<div class="chart-grid">' + predictive_chart + "</div>")
 
         warnings = getattr(result, "warnings", None) or []
         if warnings:
@@ -2061,68 +2443,21 @@ th.num { font-family: var(--font-sans); font-size: 10.5px; }
             return "\n".join(parts)
 
         try:
-            import matplotlib
-
-            matplotlib.use("Agg")
-            import matplotlib.dates as mdates
-            import matplotlib.pyplot as plt
-            from matplotlib.ticker import FuncFormatter, MaxNLocator
+            plt = self._pyplot()
         except ImportError:
             parts.append("<p><em>matplotlib not available.</em></p>")
             return "\n".join(parts)
+        from matplotlib.ticker import FuncFormatter
 
         df = self.df
-        x_values: Any = df.index
-        x_is_date = False
-        for candidate in ("date", "timestamp", "datetime", "system_time", "time"):
-            if candidate not in df.columns:
-                continue
-            try:
-                parsed = pd.to_datetime(df[candidate], errors="coerce")
-            except Exception:
-                logger.debug("Could not parse date column %s", candidate, exc_info=True)
-                parsed = None
-            if parsed is not None and parsed.notna().any():
-                x_values = parsed
-                x_is_date = True
-                break
-
-        palette = {"primary": "#171614", "secondary": "#9a2f1f", "accent": "#9a6a12"}
-        ink_color = "#171614"
-        muted_color = "#736c60"
-        rule_color = "#d9d2c2"
-        grid_color = "#e6e0d3"
+        x_values, x_is_date = self._chart_time_axis(df)
+        palette = self._CHART_PALETTE
 
         def style_axis(ax, title: str, ylabel: str) -> None:
-            ax.set_facecolor("none")
-            ax.set_title(
-                title,
-                loc="left",
-                fontsize=11.5,
-                fontweight="bold",
-                color=ink_color,
-                pad=10,
-            )
-            ax.set_ylabel(ylabel, fontsize=9, color=muted_color)
-            ax.tick_params(colors=muted_color, labelsize=8.5, length=0)
-            for spine in ("top", "right"):
-                ax.spines[spine].set_visible(False)
-            for spine in ("left", "bottom"):
-                ax.spines[spine].set_color(rule_color)
-            ax.grid(axis="y", color=grid_color, linewidth=0.8)
-            ax.set_axisbelow(True)
-            if x_is_date:
-                locator = mdates.AutoDateLocator(minticks=3, maxticks=6)
-                ax.xaxis.set_major_locator(locator)
-                ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
-            else:
-                ax.xaxis.set_major_locator(MaxNLocator(nbins=6))
+            self._chart_axis(ax, title, ylabel, date_axis=x_is_date)
 
         def finish(fig) -> str:
-            fig.tight_layout()
-            image = self._fig_to_base64(fig)
-            plt.close(fig)
-            return image
+            return self._finish_chart(fig, plt)
 
         def numeric(column: str) -> pd.Series:
             return as_series(pd.to_numeric(as_series(df[column]), errors="coerce"))
@@ -2370,6 +2705,9 @@ th.num { font-family: var(--font-sans); font-size: 10.5px; }
         )
 
         if result.equity_curve is not None and not result.equity_curve.empty:
+            equity_chart = self._equity_chart(result.equity_curve)
+            if equity_chart:
+                parts.append('<div class="chart-grid">' + equity_chart + "</div>")
             equity_snapshot = pd.DataFrame(
                 {
                     "Index": result.equity_curve.index[:10],
